@@ -1,0 +1,92 @@
+# regles.toml — tes choix pour le classement (étape « arbitrer »)
+#
+# Ce fichier sera lu par « trier.py plan ». Il ne déplace RIEN : il décide seulement où chaque
+# photo IRAIT. Modifie-le librement : tout ce qui suit un # est un commentaire.
+# Les chemins Windows s'écrivent entre apostrophes : 'D:\Phototheque'
+# (si le nom contient lui-même une apostrophe : guillemets doubles et \\ à la place de \)
+
+# --------------------------------------------------------------------------- destination
+[destination]
+# Où créer la photothèque triée (à côté des sources, jamais dedans)
+racine = 'A_DEFINIR'                  # ex. 'E:\Phototheque' (sur un grand disque, à côté des sources)
+
+# Choix validé : année, puis année-mois -> 2023\2023-07
+dossier = '{annee}\{annee}-{mois}'
+
+# Nom des fichiers : date et heure devant le nom d'origine, pour que l'ordre de
+# l'Explorateur soit l'ordre chronologique. Mettre '{nom}' pour garder le nom d'origine tel quel.
+nom = '{date}_{heure}_{nom}'           # ex. 2023-07-14_153210_PXL_20230714_133210123.jpg
+
+# --------------------------------------------------------------------------- ce qu'on prend
+[sources]
+# Les médias trouvés dans ces emplacements techniques ne sont PAS classés
+# (ce sont des icônes, caches, images de logiciels). Retire une ligne pour la réintégrer.
+exclure_emplacements = [
+    'cache navigateur/appli',
+    'dossier temporaire',
+    'AppData / config',
+    'programme / jeu',
+    'dossier caché',
+]
+
+# ⚠ À COMPLÉTER : dossiers entiers à ignorer (projets de dev, dossiers de travail…).
+# Exemple : tes projets de développement, des dossiers de travail sans photos.
+exclure_dossiers = [
+    # 'D:\Projets\Dev',
+]
+
+# Exceptions : toujours prendre ces dossiers, même s'ils tombent dans un emplacement exclu.
+inclure_toujours = []
+
+# --------------------------------------------------------------------------- catégories
+# Chaque média tombe dans UNE catégorie (dans cet ordre), qui décide de son dossier.
+# '{base}' = le dossier choisi plus haut (2023\2023-07). 'ignorer' = non classé (rien n'est supprimé).
+[categories]
+# Choix validé : captures d'écran à part, par année
+captures      = "2 Captures d'écran\\{annee}"   # guillemets doubles (apostrophe dans le nom) : \\ pour \
+# Choix validé : WhatsApp avec les photos (la trace « WhatsApp » reste dans le nom d'origine)
+whatsapp      = '1 Photos et vidéos\{base}'
+photos        = '1 Photos et vidéos\{base}'          # appareil photo / téléphone (EXIF ou nom IMG_, PXL_, DSC…)
+videos        = '1 Photos et vidéos\{base}'          # vidéos avec les photos du même mois
+# Proposition par défaut, à valider :
+images        = '3 Images diverses\{annee}' # PNG/GIF/WebP sans appareil photo : mèmes, images web…
+# Choix validé : stickers WhatsApp avec les images diverses
+# (les stickers ANIMÉS sont des archives, pas des images : listés à part dans le plan)
+stickers      = '3 Images diverses\{annee}'
+audio         = 'ignorer'                 # mémos vocaux, notes vocales WhatsApp
+corbeille     = 'ignorer'                 # corbeille Google Photos (.trashed-)
+
+# --------------------------------------------------------------------------- dates
+[dates]
+# Choix validé : seule la date système est connue -> à part, pour contrôle
+date_systeme_seule = '9 À vérifier\{base}'
+# Choix validé : pour un fichier copié depuis un TÉLÉPHONE (chemin …\sdcard\…), la date système est
+# celle où le téléphone l'a enregistré (reçu, téléchargé) : on s'en sert au lieu de « À vérifier »
+date_telephone_fiable = true
+# EXIF et nom de fichier en désaccord de plus de N jours (horloge mal réglée ?) -> à part aussi
+desaccord_jours    = 2
+desaccord          = '9 À vérifier\{base}'
+# Caméras qui écrivent l'heure locale au lieu de l'UTC dans leurs vidéos (décalage de 1 à 2 h)
+heure_locale_videos_marques = ['GoPro', 'DJI']
+
+# --------------------------------------------------------------------------- doublons
+[doublons]
+# Une seule copie par contenu identique. La copie gardée est choisie dans un ordre FIXE
+# (catégorie non ignorée, date de prise de vue, la plus grande, hors emplacement technique) :
+# la liste « preferer » ci-dessous est sans effet, gardée pour mémoire.
+preferer = [
+    'avec EXIF',
+    'plus grande',
+    'hors emplacement technique',
+]
+# Même photo dont seules les métadonnées diffèrent (rotation, note…) :
+# 'plus_recente' = garder la version retouchée ; 'toutes' = garder les deux.
+meme_image_metadonnees_differentes = 'plus_recente'
+
+# --------------------------------------------------------------------------- catégorie par dossier
+# Force la catégorie de tout média dont un dossier parent CONTIENT ce texte (majuscules ignorées).
+# Catégories possibles : photos, videos, whatsapp, captures, images, stickers, audio, corbeille.
+[categories_par_dossier]
+# Choix validé : les épingles Pinterest sont des images du web, pas des souvenirs
+'100PINT' = 'images'
+# 'Pinterest' = 'images'

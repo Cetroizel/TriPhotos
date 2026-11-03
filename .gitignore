@@ -1,0 +1,18 @@
+# TriPhotos : on ne versionne QUE le code et la documentation.
+# JAMAIS de photos, de base (elle contient des noms de fichiers), de manifeste ni de copies.
+/*
+!/.gitignore
+!/.gitattributes
+!/LISEZMOI.md
+!/REVUE.md
+!/trier.py
+!/regles.exemple.toml
+!/tri_photos/
+/tri_photos/*
+!/tri_photos/*.py
+!/tests/
+/tests/*
+!/tests/*.py
+!/essai_reel/
+/essai_reel/*
+!/essai_reel/*.ps1
