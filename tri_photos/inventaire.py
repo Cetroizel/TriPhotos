@@ -240,6 +240,19 @@ LOCATION_HINTS = [
 ]
 
 
+def rel_racine(path, root):
+    """Chemin de path relatif à sa racine de scan, SANS jamais d'erreur. Un fichier d'un disque débranché a un
+    chemin mis de côté (« [disque débranché …]\\… », relatif) : os.path.relpath le résoudrait depuis le dossier
+    courant, et lèverait ValueError sous Windows si celui-ci est sur un autre lecteur que la racine (outil lancé
+    depuis G:, racine sur C:)."""
+    if V.is_parked(path):
+        return path.split("]", 1)[1].lstrip("\\/")      # relatif au disque débranché : assez pour l'indice
+    try:
+        return os.path.relpath(path, root)
+    except ValueError:                                     # autre lecteur
+        return os.path.splitdrive(path)[1].lstrip("\\/")
+
+
 def location_hint(relpath):
     """relpath : chemin RELATIF à la racine scannée, précédé d'un séparateur."""
     for label, rx in LOCATION_HINTS:
@@ -1032,7 +1045,7 @@ def cmd_rapport(args):
 
     located = defaultdict(list)
     for r in media:
-        hint = location_hint(os.sep + os.path.relpath(r["path"], r["root"]))
+        hint = location_hint(os.sep + rel_racine(r["path"], r["root"]))
         if hint:
             located[hint].append(r)
     print(f"\n--- Médias dans des emplacements techniques : {sum(len(v) for v in located.values())} ---")

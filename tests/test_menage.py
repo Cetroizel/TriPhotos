@@ -839,13 +839,18 @@ def test_P16_orphelins_de_telephone_contenus_confies_presents():
 
 # ============================================================================= revue hostile phase 4 (X)
 
-def test_X1_garant_qui_est_un_lien_vers_la_quarantaine_ne_compte_pas(env, capsys, monkeypatch):
+@pytest.mark.parametrize("lien", ["symbolique", "dur"])
+def test_X1_garant_qui_est_un_lien_vers_la_quarantaine_ne_compte_pas(env, capsys, monkeypatch, lien):
     _ecarte(env, capsys, monkeypatch)
     c = sqlite3.connect(env.db)
     g = c.execute("SELECT garant FROM menage_fichiers WHERE src LIKE '%IMG_A.jpg'").fetchone()[0]
+    c.close()
     q = [p for p in _qfiles(env) if p.endswith("IMG_A.jpg")][0]
     os.remove(g)
-    os.symlink(q, g)                                   # la photothèque « contient » la photo par un lien
+    try:                                               # la photothèque « contient » la photo par un lien
+        (os.symlink if lien == "symbolique" else os.link)(q, g)
+    except OSError as e:                               # Windows sans « mode développeur » : pas de lien symbolique
+        pytest.skip(f"lien {lien} impossible ici ({e})")
     mg(env, capsys, "purger", "--lot", "1")
     assert os.path.isfile(q) and os.path.isfile(g)
 
@@ -966,8 +971,8 @@ def test_X9_retour_refuse_si_jonction_au_dessus(env, capsys):
     mg(env, capsys, "preparer", "--source", env.src)
     mg(env, capsys, "ecarter", "--lot", "1")
     shutil.rmtree(os.path.join(env.src, "DCIM"))
-    os.symlink(str(env.tmp / "ailleurs"), os.path.join(env.src, "DCIM"))
     os.makedirs(env.tmp / "ailleurs")
+    _lien_dossier(os.path.join(env.src, "DCIM"), env.tmp / "ailleurs")    # jonction sous Windows (sans droits)
     out = mg(env, capsys, "remettre", "--lot", "1")
     assert os.listdir(env.tmp / "ailleurs") == []
     assert "restent à l'écart" in out

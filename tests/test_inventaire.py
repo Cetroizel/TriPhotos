@@ -779,3 +779,17 @@ def test_V1_rapport_sans_nom_de_photo_sauf_exemples(tmp_path):
     assert "Nom_Prive" not in r.stdout and "copie.jpg" not in r.stdout
     assert "Vacances" in r.stdout and "--exemples" in r.stdout              # le dossier, lui, est montré
     assert "Nom_Prive.jpg" in rapport(tmp_path / "i.db", "--exemples").stdout
+
+
+def test_V2_chemin_relatif_jamais_d_erreur(monkeypatch):
+    """Outil lancé depuis un autre lecteur (G:) que la racine scannée (C:), disque d'une source débranché :
+    « plan » plantait (ValueError de os.path.relpath sous Windows)."""
+    assert I.rel_racine("[disque débranché AAAA]" + os.sep + os.path.join("DCIM", "a.jpg"), "/x/E") == \
+        os.path.join("DCIM", "a.jpg")
+
+    def autre_lecteur(*a):
+        raise ValueError("path is on mount 'G:', start on mount 'C:'")
+    monkeypatch.setattr(I.os.path, "relpath", autre_lecteur)
+    assert I.rel_racine(os.sep + os.path.join("AppData", "x.jpg"), "/ailleurs").endswith(os.path.join("AppData", "x.jpg"))
+    assert I.location_hint(os.sep + I.rel_racine(os.sep + os.path.join("AppData", "Local", "x.jpg"), "/r")) == \
+        "AppData / config"

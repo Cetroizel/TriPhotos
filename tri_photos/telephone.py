@@ -348,7 +348,7 @@ def _is_reliable_pc_copy(r):
     """Une copie PC compte seulement si elle est hors cache/temp/config et existe ENCORE."""
     if r["root"].startswith("android://") or r["kind"] not in COPY_KINDS or not r["sha256"]:
         return False
-    if I.location_hint(os.sep + os.path.relpath(r["path"], r["root"])):
+    if I.location_hint(os.sep + I.rel_racine(r["path"], r["root"])):
         return False
     try:
         return os.path.getsize(r["path"]) == r["size"]

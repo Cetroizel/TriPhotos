@@ -160,7 +160,7 @@ def exclusion(r, rules):
         return None, None
     if under(r["path"], rules.exclure_dossiers):
         return "dossier exclu", None
-    hint = I.location_hint(os.sep + os.path.relpath(r["path"], r["root"]))
+    hint = I.location_hint(os.sep + I.rel_racine(r["path"], r["root"]))
     if hint and hint in rules.exclure_emplacements:
         return f"emplacement exclu : {hint}", hint
     return None, None
@@ -216,7 +216,7 @@ def choose_keeper(copies, rules):
     eligible = [r for r in copies if rules.categories.get(category(r, rules), "ignorer") != "ignorer"]
 
     def score(r):
-        technical = bool(I.location_hint(os.sep + os.path.relpath(r["path"], r["root"])))
+        technical = bool(I.location_hint(os.sep + I.rel_racine(r["path"], r["root"])))
         return (CAT_RANK[category(r, rules)], not has_shot_date(r), -r["size"], technical, -r["mtime"], r["path"])
     return (sorted(eligible, key=score)[0] if eligible else None), eligible
 

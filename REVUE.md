@@ -130,6 +130,10 @@ corrections elles-mêmes : disque REvérifié après la confirmation d'`annuler`
 réelle, racine dans une sauvegarde refusée, GPS retiré de TOUT le tirage des souvenirs (copies telles quelles
 et vidéos comprises, relues par exiftool), jonctions reconnues à leur étiquette (pas les fichiers WOF ou
 OneDrive), `TRIPHOTOS_MODE_TEST` oublié annoncé, placement sans liens durs (FAT sous Linux/macOS).
+Première suite lancée sur le PC perso, depuis le disque familial (`G:`) : `plan` plantait (ValueError de
+`os.path.relpath`) dès qu'une source était sur un disque débranché, parce que l'outil tourne depuis un autre
+lecteur que la racine scannée ; corrigé par `inventaire.rel_racine`. Les tests à lien symbolique passent par une
+jonction ou un lien dur (Windows sans « mode développeur » refuse les liens symboliques).
 
 ## 7. Limites connues (choix assumés)
 
