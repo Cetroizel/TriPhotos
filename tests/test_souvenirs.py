@@ -223,7 +223,7 @@ def test_E3_photo_illisible_copiee_sans_fichier_partiel(tmp_path):
     p.parent.mkdir(parents=True)
     p.write_bytes(b"\xff\xd8\xff pas vraiment une image" * 10)
     out = tmp_path / "S"
-    tirage(lib, out, "--budget", "1")
+    tirage(lib, out, "--budget", "1", "--garder-gps")             # illisible : copié tel quel (si GPS gardé)
     assert (out / "2020-01-01_000000_casse.jpg").read_bytes() == p.read_bytes()
 
 
@@ -233,7 +233,7 @@ def test_E4_heic_sans_module_copie_l_original(tmp_path, monkeypatch):
     p.parent.mkdir(parents=True)
     p.write_bytes(b"\0\0\0\x18ftypheic" + b"x" * 500)
     out = tmp_path / "S"
-    tirage(lib, out, "--budget", "1")
+    tirage(lib, out, "--budget", "1", "--garder-gps")
     assert outfiles(out) == ["2020-01-01_000000_iphone.heic"]
 
 
@@ -310,7 +310,7 @@ def test_R2_interruption_pendant_la_bascule_sans_orphelin(tmp_path, monkeypatch)
     lib = lib_basic(tmp_path, {2020: 4, 2021: 4})
     out = tmp_path / "S"
     tirage(lib, out, "--budget", "0.002", "--graine", "1")
-    real, n = os.replace, []
+    real, n = S._S_.deplacer_sans_ecraser, []
 
     def flaky(a, b):
         if ".nouveau_tirage" in str(a):
@@ -318,7 +318,7 @@ def test_R2_interruption_pendant_la_bascule_sans_orphelin(tmp_path, monkeypatch)
             if len(n) == 2:
                 raise KeyboardInterrupt
         return real(a, b)
-    monkeypatch.setattr(S.os, "replace", flaky)
+    monkeypatch.setattr(S._S_, "deplacer_sans_ecraser", flaky)
     with pytest.raises(KeyboardInterrupt):
         tirage(lib, out, "--budget", "0.002", "--graine", "2")
     monkeypatch.undo()
@@ -483,3 +483,102 @@ def test_R18_exclure_une_annee_n_exclut_pas_les_autres(tmp_path):
     small(lib, "2020/2020-11/2020-11-01_000000_b.jpg", 2)
     items = S.collect(str(lib), ["2019"])
     assert [os.path.basename(i["rel"]) for i in items] == ["2020-11-01_000000_b.jpg"]
+
+
+# ============================================================================= V : relecture Claude Code (nov. 2026)
+
+def _gps(path):
+    return subprocess.run(["exiftool", "-n", "-GPSLatitude", "-GPSLongitude", "-DateTimeOriginal", str(path)],
+                          capture_output=True, encoding="utf-8").stdout
+
+
+@pytest.mark.skipif(not HAS_EXIF, reason="exiftool requis")
+def test_V1_gps_retire_par_defaut_garde_sur_demande(tmp_path):
+    """Constat 6 : la position GPS ne part pas avec les souvenirs, sauf --garder-gps ; la date reste."""
+    sys.path.insert(0, HERE)
+    from test_classer import jpeg
+    src = jpeg(tmp_path / "IMG_1.jpg", DateTimeOriginal="2020:01:01 10:00:00",
+               GPSLatitude="48.8566", GPSLatitudeRef="N", GPSLongitude="2.3522", GPSLongitudeRef="E")
+    assert "48.85" in _gps(src)
+    sans, avec = tmp_path / "sans.jpg", tmp_path / "avec.jpg"
+    assert S.make_light(src, str(sans), 2048, 85) and S.make_light(src, str(avec), 2048, 85, garder_gps=True)
+    out = _gps(sans)
+    assert "48.85" not in out and "2.35" not in out and "2020:01:01 10:00:00" in out
+    assert "48.85" in _gps(avec)
+
+
+def test_V2_tirage_annonce_le_gps(tmp_path, capsys):
+    lib = lib_basic(tmp_path)
+    tirage(lib, tmp_path / "out", "--budget", "1")
+    assert "position GPS : retirée de tout le tirage" in capsys.readouterr().out
+
+
+def test_V3_fichier_apparu_pendant_la_bascule_jamais_ecrase(tmp_path, monkeypatch):
+    """Constat 9 : un fichier qui apparaît entre la vérification et le placement n'est jamais écrasé."""
+    lib = lib_basic(tmp_path)
+    out = tmp_path / "out"
+    real = S._S_.deplacer_sans_ecraser
+    intrus = {}
+
+    def course(src, dst):
+        if not intrus:                                           # un synchroniseur écrit au même nom, juste avant
+            open(dst, "wb").write(b"fichier d'un autre")
+            intrus[dst] = True
+        return real(src, dst)
+    monkeypatch.setattr(S._S_, "deplacer_sans_ecraser", course)
+    tirage(lib, out, "--budget", "1")
+    (p,) = intrus
+    assert open(p, "rb").read() == b"fichier d'un autre"
+    assert len(outfiles(out)) == len(json.load(open(os.path.join(etat(out), S.MANIFEST)))["fichiers"]) + 1
+
+
+def test_V4_illisible_sans_gps_retirable_pas_tire(tmp_path, capsys):
+    """Revue des corrections : une photo illisible (HEIC sans module, fichier abîmé) n'est plus copiée telle
+    quelle avec sa position ; si on ne peut pas la relire sans position, elle n'est pas tirée."""
+    lib = tmp_path / "L"
+    p = lib / "Photos/2020/2020-01/2020-01-01_000000_iphone.heic"
+    p.parent.mkdir(parents=True)
+    p.write_bytes(b"\x00\x01\x02 ni image ni EXIF lisibles" * 20)
+    photo(lib, "Photos/2021/2021-01/2021-01-01_120000_ok.jpg", seed=3)
+    out = tmp_path / "S"
+    tirage(lib, out, "--budget", "1")
+    txt = capsys.readouterr().out
+    assert outfiles(out) == ["2021-01-01_120000_ok.jpg"]
+    assert "non tirés : position GPS impossible à retirer" in txt
+
+
+@pytest.mark.skipif(not HAS_EXIF, reason="exiftool requis")
+def test_V5_copie_telle_quelle_sans_gps(tmp_path, capsys):
+    """Photo que Pillow ne décode pas mais dont exiftool lit l'EXIF : copiée SANS sa position."""
+    sys.path.insert(0, HERE)
+    from test_classer import jpeg
+    lib = tmp_path / "L" / "Photos" / "2020" / "2020-01"
+    src = jpeg(lib / "x.jpg", DateTimeOriginal="2020:01:01 10:00:00",
+               GPSLatitude="48.8566", GPSLatitudeRef="N", GPSLongitude="2.3522", GPSLongitudeRef="E")
+    data = open(src, "rb").read()
+    os.remove(src)
+    (lib / "2020-01-01_100000_IMG_1.heic").write_bytes(data[: len(data) // 2])   # tronquée, EXIF lisible
+    photo(tmp_path / "L", "Photos/2021/2021-01/2021-01-01_120000_ok.jpg", seed=3)
+    out = tmp_path / "S"
+    tirage(tmp_path / "L", out, "--budget", "1")
+    assert outfiles(out)
+    for f in outfiles(out):                                      # tirée sans position, ou pas tirée du tout
+        assert "48.85" not in _gps(out / f)
+
+
+@pytest.mark.skipif(not HAS_EXIF or not shutil.which("ffmpeg"), reason="exiftool et ffmpeg requis")
+def test_V6_video_sans_gps(tmp_path):
+    vdir = tmp_path / "L" / "Photos" / "2020" / "2020-01"
+    vdir.mkdir(parents=True)
+    v = vdir / "2020-01-01_100000_VID_1.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=64x48:d=1",
+                    "-metadata", "location=+48.8566+002.3522/", "-movflags", "use_metadata_tags", str(v)],
+                   check=True)
+    assert "48.85" in _gps(v) + subprocess.run(["exiftool", "-n", "-GPSCoordinates", str(v)],
+                                               capture_output=True, encoding="utf-8").stdout
+    out = tmp_path / "S"
+    tirage(tmp_path / "L", out, "--budget", "1")
+    assert outfiles(out) == [v.name]
+    lu = subprocess.run(["exiftool", "-n", "-GPSCoordinates", "-GPSPosition", "-GPSLatitude", str(out / v.name)],
+                        capture_output=True, encoding="utf-8").stdout
+    assert "48.85" not in lu

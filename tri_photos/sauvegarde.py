@@ -28,6 +28,7 @@ import hashlib
 import argparse
 from datetime import datetime
 
+from . import socle as _S_
 from . import chemins as P
 from . import socle as S
 from . import volumes as V
@@ -125,7 +126,8 @@ def phototheque(db, forced=None):
         roots = [forced]
     if not roots:
         sys.exit("Aucune photothèque réelle dans cette base (seulement des essais, ou rien appliqué) : il n'y a "
-                 f"rien à sauvegarder encore. Fais d'abord « {P.CMD} appliquer{OPT} ». Rien n'a été fait.")
+                 f"rien à sauvegarder encore. Fais d'abord « {P.CMD} appliquer{OPT} » (ou, si la copie réelle a été "
+                 "annulée, refais-la). Rien n'a été fait.")
     if len(roots) > 1:
         sys.exit("Plusieurs photothèques réelles dans cette base :\n  " + "\n  ".join(roots) +
                  "\nPrécise laquelle avec --phototheque. Rien n'a été fait.")
@@ -254,21 +256,57 @@ def mettre_de_cote(cible, rel, stamp, suffix="", taken=lambda r: False):
     return new
 
 
+class LienNonSuivi(OSError):
+    """Lien symbolique ou jonction rencontré : jamais suivi, toujours signalé."""
+
+
+_TAGS_LIENS = (0xA0000003, 0xA000000C)                # IO_REPARSE_TAG_MOUNT_POINT (jonction), _SYMLINK
+
+
+def _est_lien(p):
+    """True : lien ou jonction (jamais suivi) ; False : vrai fichier ou dossier (les autres points d'analyse,
+    fichiers compressés WOF, dédupliqués, OneDrive, en sont) ; None : illisible."""
+    import stat as st_
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return None
+    if st_.S_ISLNK(st.st_mode):
+        return True
+    if getattr(st, "st_file_attributes", 0) & 0x400:                 # point d'analyse : lequel ?
+        return getattr(st, "st_reparse_tag", 0) in _TAGS_LIENS
+    return False
+
+
 def _walk(top, errors=None):
-    """Fichiers (chemin relatif, chemin complet) d'un dossier, chemins longs compris ; les liens ne sont
-    jamais suivis. Un dossier illisible est NOTÉ dans errors (jamais ignoré en silence)."""
+    """Fichiers (chemin relatif, chemin complet) d'un dossier, chemins longs compris. Les liens et les
+    JONCTIONS (que os.walk suivrait) ne sont jamais suivis ni copiés : ils sont NOTÉS dans errors, comme un
+    dossier illisible (jamais ignorés en silence)."""
     lt = S.long_path(top)
 
     def onerror(e):
         if errors is not None:
             errors.append(e)
     for dp, dns, fns in os.walk(lt, onerror=onerror):
-        dns.sort()
+        garde = []
+        for d in sorted(dns):
+            lien = _est_lien(os.path.join(dp, d))
+            if lien is None:                                         # illisible : noté, jamais traversé
+                onerror(PermissionError("dossier illisible"))
+            elif lien:
+                onerror(LienNonSuivi(os.path.relpath(os.path.join(dp, d), lt)))
+            else:
+                garde.append(d)
+        dns[:] = garde
         for f in sorted(fns):
             if TMP_RE.search(f):
                 continue
             full = os.path.join(dp, f)
-            yield os.path.relpath(full, lt), full
+            lien = _est_lien(full)
+            if lien:
+                onerror(LienNonSuivi(os.path.relpath(full, lt)))
+                continue
+            yield os.path.relpath(full, lt), full                    # illisible (None) : la copie le dira
 
 
 def _upsert(db, sid, rel, taille, mtime, sha, boot, etat="copie"):
@@ -387,7 +425,8 @@ def cmd_copier(args, db, out=print, inp=None):
 
     # temporaires d'une copie interrompue (les nôtres, jamais placés : jamais la seule copie)
     stale = 0
-    for dp, _, fns in os.walk(S.long_path(cible)):
+    for dp, dns, fns in os.walk(S.long_path(cible)):
+        dns[:] = [d for d in dns if _est_lien(os.path.join(dp, d)) is False]   # jamais à travers une jonction
         for f in fns:
             if TMP_RE.search(f):
                 try:
@@ -401,7 +440,8 @@ def cmd_copier(args, db, out=print, inp=None):
     from .inventaire import Progress
     prog = Progress("sauvegarde", total=todo_n, total_bytes=need or None)
     c = {"copies": 0, "deja": 0, "versions": 0, "alterees": 0, "erreurs": len(walk_errors), "changees": 0}
-    errs = [f"dossier illisible ({type(e).__name__})" for e in walk_errors]
+    errs = ["lien ou jonction dans la photothèque : non suivi, non sauvegardé (remplace-le par un vrai dossier)"
+            if isinstance(e, LienNonSuivi) else f"dossier illisible ({type(e).__name__})" for e in walk_errors]
     shas_P = set()
     seen = set()
     interrupted = False
@@ -511,7 +551,7 @@ def cmd_copier(args, db, out=print, inp=None):
             os.makedirs(d, exist_ok=True)
             final = os.path.join(d, f"inventaire_{stamp}.db")
             tmp = f"{final}.{uuid.uuid4().hex[:8]}{TMP_SUFFIX}"
-            dst_db = sqlite3.connect(tmp)
+            dst_db = _S_.connecter(tmp)
             db.backup(dst_db)
             dst_db.close()
             S.deplacer_sans_ecraser(tmp, final)
@@ -540,6 +580,10 @@ def cmd_copier(args, db, out=print, inp=None):
                 out(f"      {e}")
         else:
             out("      (--exemples pour voir les 10 premiers)")
+    liens = sum(isinstance(e, LienNonSuivi) for e in walk_errors)
+    if liens:
+        out(f"  ⚠ {liens} lien(s) ou jonction(s) dans la photothèque : jamais suivis, leur contenu n'est PAS sauvegardé.\n"
+            "    Remplace-les par de vrais dossiers (ou retire-les) ; la sauvegarde restera incomplète d'ici là.")
     if interrupted:
         out("⚠ Interrompue : relance la même commande, elle reprend où elle en était (rien n'est recopié en double).")
     if complete:
@@ -805,6 +849,7 @@ def cmd_etat(args, db, out=print):
 
 # ----------------------------------------------------------------------------- main
 
+@_S_.ferme_bases
 def main(argv=None):
     from . import inventaire as I
     if hasattr(sys.stdout, "reconfigure"):

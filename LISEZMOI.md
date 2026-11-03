@@ -56,7 +56,9 @@ Annexe : [Historique (dossiers créés avec une ancienne version)](#annexe--hist
   (`souvenirs` crée des versions allégées dans son propre dossier ; `plan` écrit `plan.csv`).
 - **Rien n'est jamais écrasé** dans la photothèque. `annuler` ne supprime que les fichiers
   créés par l'outil, intacts, et dont aucune autre session n'a besoin — et **jamais** un contenu
-  « confié » au ménage (dont la source a été écartée ou supprimée), même avec `--oui`.
+  « confié » au ménage (dont la source a été écartée ou supprimée), présent ou non. Il refuse de
+  toucher à quoi que ce soit si le disque de la photothèque n'est pas là ou n'est pas reconnu
+  (numéro de série, marqueur), et une copie réelle exige toujours de taper `ANNULER`.
 - **Le ménage ne supprime qu'à ta demande, et seulement ce qui existe deux fois ailleurs** (section 13) :
   il **renomme** d'abord les originaux, sur leur disque, dans une quarantaine (tout peut revenir avec
   `menage remettre`) ; `menage purger` ne supprime qu'après **7 jours**, une confirmation tapée, et
@@ -293,8 +295,9 @@ Il présente :
 Toutes les autres statistiques, doublons compris, portent **uniquement sur les fichiers du PC**.
 Sans cela, chaque photo copiée du téléphone vers le PC compterait comme un « doublon récupérable ».
 
-⚠ Le rapport affiche de **nombreux chemins** (doublons, dossiers techniques et suspects) : ne le
-partage pas tel quel.
+⚠ Le rapport affiche de **nombreux dossiers** (doublons, dossiers techniques et suspects), mais
+**aucun nom de fichier** : à leur place, `…`. Pour voir les noms : `python trier.py rapport --exemples`.
+Ne le partage pas tel quel (tes dossiers et ton nom de compte y figurent).
 
 ### Cas particuliers
 
@@ -632,8 +635,11 @@ python trier.py annuler --toutes        # tous les ESSAIS (jamais les copies ré
 python trier.py annuler --session 3     # une session précise, essai ou copie réelle
 ```
 
-Pour un essai, une confirmation `o/N` est demandée ; pour une **copie réelle**, il faut taper
-`ANNULER` (sauf avec `--oui`), car elle supprime des fichiers de la vraie photothèque.
+Pour un essai, une confirmation `o/N` est demandée (`--oui` la saute) ; pour une **copie réelle**, il
+faut **toujours** taper `ANNULER` (`--oui` n'y change rien), car elle supprime des fichiers de la vraie
+photothèque. Avant toute question, le disque de la photothèque est identifié (numéro de série et
+marqueur) : s'il est débranché ou si un autre disque a pris sa lettre, l'annulation est **refusée** et
+rien n'est modifié — rebranche-le et relance.
 
 > ⚠ **Après le ménage des sources, n'annule plus jamais une copie réelle** : la photothèque est
 > alors le seul exemplaire de tes photos.
@@ -716,7 +722,9 @@ python trier.py sauvegarde                                    # état des sauveg
 - une photo **retirée** de la photothèque reste dans la sauvegarde (elle n'efface jamais rien) ;
 - elle met aussi une copie de la base et de `regles.toml` dans `<dossier>\_TriPhotos_base\` ;
 - la relancer ne recopie que ce qui a changé ; `--complet` relit toute la photothèque au lieu de
-  se fier à la taille et à la date ; Ctrl+C sans risque, la relance reprend.
+  se fier à la taille et à la date ; Ctrl+C sans risque, la relance reprend ;
+- un **lien** ou une **jonction** dans la photothèque n'est jamais suivi ni copié (il pourrait mener
+  à tes documents) : il est signalé, et la sauvegarde reste incomplète tant qu'il est là.
 
 **Où la mettre** : un dossier **vide ou nouveau** (jamais la racine d'un disque, jamais un dossier
 qui contient autre chose), sur un **autre disque physique** que la photothèque : un disque interne
@@ -895,8 +903,11 @@ python trier.py souvenirs --phototheque "C:\Users\Moi\Perso\Phototheque" --sorti
 - **la priorité à ce qui n'a jamais été tiré.** Le tirage précédent passe en dernier, et ne
   revient que si tout le reste est déjà pris ;
 - **des photos allégées** à 2 048 px (environ 0,3 à 0,6 Mo au lieu de 3 à 5 Mo), qui
-  conservent la date, l'appareil, la position GPS, le profil couleur et l'orientation ;
+  conservent la date, l'appareil, le profil couleur et l'orientation ;
 - **des vidéos** copiées telles quelles, au plus 30 % du budget, sans celles de plus de 150 Mo ;
+- **aucune position GPS** (photos et vidéos ; ces fichiers repartent souvent du téléphone :
+  messageries, réseaux). Chaque copie est relue pour s'en assurer ; un fichier dont la position ne
+  peut pas être retirée (illisible) n'est pas tiré. `--garder-gps` garde la position ;
 - **ni captures d'écran, ni images diverses.**
 
 | Option | Effet | Défaut |
@@ -907,6 +918,7 @@ python trier.py souvenirs --phototheque "C:\Users\Moi\Perso\Phototheque" --sorti
 | `--video-max M` | Taille maximale d'une vidéo, en Mo | 150 |
 | `--cote PX` / `--qualite Q` | Taille et qualité des photos allégées | 2048 / 85 |
 | `--originaux` | Copier les photos sans les alléger | — |
+| `--garder-gps` | Garder la position GPS (photos et vidéos) | retirée |
 | `--exclure DOSSIER` | Dossier de premier niveau à exclure (remplace les exclusions par défaut). Le numéro d'ordre est ignoré : `Captures d'écran` exclut aussi `2 Captures d'écran` | captures, images diverses |
 | `--graine N` | Refaire exactement le même tirage | aléatoire |
 | `--date AAAA-MM-JJ` | Choisir la date du jour pour « ce jour-là » | aujourd'hui |
@@ -1000,8 +1012,12 @@ d'une base neuve.
    python trier.py manifeste verifier
    ```
 
-   `VERDICT : transfert COMPLET et intact.` est **obligatoire** avant de continuer. Sinon,
-   relancer robocopy sur l'ancien ordinateur (il ne recopie que ce qui manque).
+   `VERDICT : transfert COMPLET et intact …` est **obligatoire** avant de continuer. Sinon,
+   relancer robocopy sur l'ancien ordinateur (il ne recopie que ce qui manque). Le verdict porte sur
+   `copies_telephones` et `autres_sources` **seulement** : la base (`travail\`) et `regles.toml` sont
+   propres à chaque ordinateur. Celle de l'ancien ordinateur y reste, et elle seule connaît ses lots du
+   ménage et ses preuves : ne supprime pas le dossier TriPhotos de l'ancien ordinateur avant d'en avoir
+   fini avec son ménage (section 13).
 
 5. **Avant le premier plan**, corriger `regles.toml` : `racine` (par exemple
    `'D:\Phototheque'`) et `exclure_dossiers` avec les chemins de **cet** ordinateur.
@@ -1141,10 +1157,11 @@ pas sur un autre ordinateur : les chemins de la base y seraient faux.
   `annuler`, `disques`.
 - **Contiennent des noms de dossiers ou des chemins** (pas de noms de photos, mais ton nom de
   compte, tes dossiers) : `bilan` (dossiers du téléphone, numéro de série), `scan` (dossiers
-  parcourus), `plan` et `appliquer` (chemins de la base, de la racine), l'assistant (qui affiche
-  tout cela).
-- **Contiennent des noms de fichiers** : `rapport`, `plan.csv`, `manifeste_transfert.tsv`, toute
-  commande avec `--exemples`, la base elle-même.
+  parcourus), `rapport` (dossiers, `…` à la place des noms de fichiers), `plan` et `appliquer`
+  (chemins de la base, de la racine), l'assistant (qui affiche tout cela).
+- **Contiennent des noms de fichiers** : `plan.csv`, `manifeste_transfert.tsv`, toute commande avec
+  `--exemples` (`rapport --exemples` compris), la base elle-même.
+- **Position GPS** : retirée de tout le tirage des souvenirs (section 14), sauf `--garder-gps`.
 - Ils restent chez toi ; masque les chemins avant de partager quoi que ce soit.
 
 ---
@@ -1165,6 +1182,10 @@ pas sur un autre ordinateur : les chemins de la base y seraient faux.
 | `Une autre commande TriPhotos travaille déjà sur cette base` | Une autre fenêtre (ou l'assistant) tourne : attends la fin ou ferme-la, puis relance |
 | `… comme celui-ci, mais l'identifiant de Windows a changé` | Windows réinstallé sur le même PC : `python trier.py rattacher` (section 16) |
 | `Annulation REFUSÉE : le registre des contenus confiés est illisible` | Vérifie le disque de la photothèque (droits, câble) ; rien n'a été supprimé |
+| `Annulation REFUSÉE : le disque de la photothèque … n'est pas là ou n'est pas reconnu` | Branche le disque de la photothèque (le bon : même numéro de série), puis relance ; rien n'a été modifié |
+| `contenu CONFIÉ …, ABSENT de la photothèque` (annuler) | Un contenu confié au ménage manque : `menage restaurer` le recopie ; `menage renoncer` si tu l'as supprimé exprès |
+| `TRIPHOTOS_… est définie dans cette fenêtre mais IGNORÉE` | Variable de test oubliée : sans effet ; `Remove-Item Env:<nom>` pour ne plus voir le message |
+| `lien(s) ou jonction(s) dans la photothèque` (sauvegarde) | Jamais suivis ni sauvegardés : remplace-les par de vrais dossiers (ou retire-les), puis relance la sauvegarde |
 | `Cette base a été créée sur l'ordinateur …` | Le dossier `travail\` vient d'un autre ordinateur : renomme-le (le message dit comment) ; une base neuve sera créée ici (section 15) |
 | `Une base existe encore à l'ancien emplacement` | Base d'une ancienne version à la racine de TriPhotos : voir l'annexe « Historique » |
 | `Un autre assistant est déjà ouvert sur cette base` | Ferme l'autre fenêtre ; s'il n'y en a pas (plantage), le verrou se libère tout seul : relance |
@@ -1229,13 +1250,26 @@ python -m pytest -q tests
 Les tests du téléphone (`tests\test_telephone.py`) simulent un téléphone et ne tournent
 que sous Linux ou macOS.
 
+Quelques tests fabriquent des vidéos avec **ffmpeg** (dont celui qui vérifie que la position GPS est
+retirée des vidéos des souvenirs) : sans ffmpeg, ils sont ignorés (« skipped »). L'outil, lui, n'en a
+jamais besoin. Pour les faire tourner : `winget install Gyan.FFmpeg`, puis rouvrir le terminal. Sous
+Windows, une suite complète donne environ 510 tests réussis et 72 ignorés (téléphone, tests propres à
+Linux, et ceux qui demandent ffmpeg s'il manque), en une quinzaine de minutes.
+
+Les tests simulent les disques, les démarrages de Windows et l'identité du PC par des variables
+(`TRIPHOTOS_VOLUMES`, `TRIPHOTOS_DISQUES`, `TRIPHOTOS_BOOT`, `TRIPHOTOS_MACHINE_ID`). Elles ne sont lues
+qu'en **mode test** (`TRIPHOTOS_MODE_TEST=1`, posé par `tests\conftest.py`) : en mode test, l'outil ne
+voit **que** le matériel simulé (ni tes disques, ni le registre) ; hors mode test, ces variables sont
+ignorées, avec un avertissement. Une variable oubliée ne peut donc jamais « prouver » une sauvegarde.
+
 **Essai réel sous Windows** (sauvegarde + ménage, sur des **copies**) : le dossier `essai_reel\`
 contient trois scripts. `essai_1.ps1` copie une trentaine de photos des téléphones dans
 `D:\TP_essai\sources`, crée une photothèque d'essai dans `C:\Users\…\Perso\TP_essai`, la contrôle et
 la sauvegarde sur D: ; après un **redémarrage**, `essai_2.ps1` prouve la sauvegarde, écarte puis remet
 le lot, et vérifie que les sources sont exactement comme avant ; `essai_3.ps1` (facultatif) écarte puis
 **supprime définitivement** les copies de l'essai — le délai de 7 jours est ramené à 0 pour cette base
-d'essai seulement (variable `TRIPHOTOS_ESSAI_DELAI_JOURS`, sans effet sur la base normale) — et vérifie
+d'essai seulement (variable `TRIPHOTOS_ESSAI_DELAI_JOURS`, qui n'agit que sur une base **marquée
+« essai »** par le script, et jamais sur la base normale, même atteinte par un autre chemin) — et vérifie
 qu'aucun contenu n'est perdu ; `essai_nettoyer.ps1` efface l'essai.
 
 ```powershell
@@ -1259,7 +1293,7 @@ python trier.py manifeste verifier        # après, sur le nouveau
 
 # --- PC / disques
 python trier.py scan "<dossier ou E:\>" [--exclure "<dossier>"]
-python trier.py rapport [--top 30]
+python trier.py rapport [--top 30] [--exemples]
 python trier.py deplacer --ancien "<ancien>" --nouveau "<nouveau>"
 python trier.py rattacher                 # Windows réinstallé sur le même PC
 
@@ -1289,11 +1323,11 @@ python trier.py sauvegarde
 python trier.py plan
 python trier.py appliquer --echantillon 5 --racine "<dossier d'essai>"
 python trier.py appliquer [--annee 2021] [--forcer]
-python trier.py annuler [--session N | --toutes] [--oui]
+python trier.py annuler [--session N | --toutes] [--oui]   # --oui : essais seulement ; une copie réelle demande ANNULER
 python trier.py controle [--complet] [--racine "<essai>"] [--exemples 5]
 
 # --- Souvenirs pour le téléphone
-python trier.py souvenirs --phototheque "<photothèque>" --sortie "<dossier>" [--budget 3] [--ce-jour 20] [--videos 30]
+python trier.py souvenirs --phototheque "<photothèque>" --sortie "<dossier>" [--budget 3] [--ce-jour 20] [--videos 30] [--garder-gps]
 ```
 
 ---

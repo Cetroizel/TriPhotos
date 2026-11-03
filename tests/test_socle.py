@@ -17,7 +17,7 @@ from tri_photos import socle as S             # noqa: E402
 from tri_photos import inventaire as I        # noqa: E402
 from tri_photos import classer as C           # noqa: E402
 from tri_photos import controle as K          # noqa: E402
-from test_classer import _setup_lib, app, files_in, plan, rules, jpeg, scan   # noqa: E402
+from test_classer import _setup_lib, app, files_in, plan, rules, jpeg, scan, annuler_reel    # noqa: E402
 
 
 def meta(db, cle):
@@ -81,17 +81,17 @@ with S.Verrou(sys.argv[2]):
 def test_V1_deux_commandes_en_parallele_la_seconde_refuse(tmp_path):
     jpeg(tmp_path / "src/a.jpg")
     db = scan(tmp_path, tmp_path / "src")
-    p = subprocess.Popen([sys.executable, "-c", LOCKER, BASE, db], stdout=subprocess.PIPE, text=True)
+    p = subprocess.Popen([sys.executable, "-c", LOCKER, BASE, db], stdout=subprocess.PIPE, encoding="utf-8", errors="replace")
     try:
         assert p.stdout.readline().strip() == "pris"
         r = subprocess.run([sys.executable, os.path.join(BASE, "trier.py"), "scan", str(tmp_path / "src"),
-                            "--db", db], capture_output=True, text=True, timeout=60)
+                            "--db", db], capture_output=True, encoding="utf-8", errors="replace", timeout=60)
         assert r.returncode != 0 and "Une autre commande TriPhotos" in r.stderr
     finally:
         p.kill()
         p.wait()
     r = subprocess.run([sys.executable, os.path.join(BASE, "trier.py"), "scan", str(tmp_path / "src"), "--db", db],
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, encoding="utf-8", errors="replace", timeout=60)
     assert r.returncode == 0, r.stderr                              # processus tué : verrou libéré
 
 
@@ -171,7 +171,7 @@ def test_K3_scan_dans_une_quarantaine_ou_sauvegarde_refuse(tmp_path, where):
     if where == "sauvegarde":
         (tmp_path / "Sauv" / S.MARQUEUR_SAUVEGARDE).write_text("x")
     r = subprocess.run([sys.executable, os.path.join(BASE, "trier.py"), "scan", str(d), "--db",
-                        str(tmp_path / "i.db")], capture_output=True, text=True, timeout=60)
+                        str(tmp_path / "i.db")], capture_output=True, encoding="utf-8", errors="replace", timeout=60)
     assert r.returncode != 0 and where in r.stderr and not (tmp_path / "i.db").exists()
 
 
@@ -183,7 +183,7 @@ def test_C1_annuler_ne_supprime_jamais_un_contenu_confie(tmp_path, capsys):
     victim = os.path.join(lib, [f for f in files_in(lib) if f.endswith("IMG_A.jpg")][0])
     confier(db, lib, victim)
     capsys.readouterr()
-    C.main_args(["annuler", "--db", db, "--session", "1", "--oui"])        # même avec --oui
+    annuler_reel(["annuler", "--db", db, "--session", "1", "--oui"])        # même avec --oui
     out = capsys.readouterr().out
     assert os.path.isfile(victim) and "CONFIÉ" in out
     assert files_in(lib) == [os.path.relpath(victim, lib)]                  # les autres sont partis
@@ -200,7 +200,7 @@ def test_C2_base_restauree_le_registre_sur_le_disque_protege(tmp_path):
     c = sqlite3.connect(db)
     c.execute("DELETE FROM contenus_confies")                               # « base restaurée »
     c.commit()
-    C.main_args(["annuler", "--db", db, "--session", "1", "--oui"])
+    annuler_reel(["annuler", "--db", db, "--session", "1", "--oui"])
     assert os.path.isfile(victim)
 
 
@@ -303,7 +303,7 @@ def test_R3_registre_illisible_annuler_refuse_rien_supprime(tmp_path, monkeypatc
     real = S._read_registre
     monkeypatch.setattr(S, "_read_registre", lambda p: (_ for _ in ()).throw(S.RegistreIllisible("droits")))
     with pytest.raises(SystemExit) as e:
-        C.main_args(["annuler", "--db", db, "--session", "1", "--oui"])
+        annuler_reel(["annuler", "--db", db, "--session", "1", "--oui"])
     assert "REFUSÉE" in str(e.value) and files_in(lib) == before
     monkeypatch.setattr(S, "_read_registre", real)
 
@@ -412,3 +412,60 @@ def test_R11_controle_enregistre_l_epoque(tmp_path):
     K.main_args(["--db", db, "--complet"])
     c = sqlite3.connect(db)
     assert c.execute("SELECT epoque FROM controles").fetchone()[0] == int(meta(db, "epoque"))
+
+
+# ============================================================================= V : relecture Claude Code (nov. 2026)
+
+def test_V1_simulations_ignorees_hors_mode_test(monkeypatch, capsys):
+    """Constat 4 : une variable de test oubliée ne peut ni prouver une sauvegarde ni fausser un disque."""
+    monkeypatch.delenv("TRIPHOTOS_MODE_TEST")
+    monkeypatch.setattr(S, "_SIGNALEES", set())
+    monkeypatch.setenv("TRIPHOTOS_BOOT", "999999")
+    monkeypatch.setenv("TRIPHOTOS_DISQUES", json.dumps({os.path.abspath(os.sep): "d1"}))
+    monkeypatch.setenv("TRIPHOTOS_MACHINE_ID", "FAUX")
+    assert S.boot_id() != "b:999999"
+    assert S.disque_physique(os.path.abspath(os.sep)) != "d1"
+    assert S.machine_guid() != "FAUX"
+    err = capsys.readouterr().err
+    assert err.count("IGNORÉE") == 3
+
+
+def test_V2_simulations_annoncees_en_mode_test(monkeypatch, capsys):
+    monkeypatch.setattr(S, "_SIGNALEES", set())
+    monkeypatch.setenv("TRIPHOTOS_BOOT", "42")
+    assert S.boot_id() == "b:42" and S.boot_id() == "b:42"
+    assert capsys.readouterr().err.count("MODE TEST") == 1          # annoncée une fois
+
+
+def test_V3_volumes_simules_ignores_hors_mode_test(monkeypatch, tmp_path):
+    from tri_photos import volumes as V
+    monkeypatch.delenv("TRIPHOTOS_MODE_TEST")
+    monkeypatch.setenv("TRIPHOTOS_VOLUMES", json.dumps({str(tmp_path): {"serial": "AAAA", "label": "X"}}))
+    assert V.volume_of(str(tmp_path / "x"), V.mounts())[1] != {"serial": "AAAA", "label": "X"}
+
+
+def test_V4_mode_test_oublie_annonce(monkeypatch, capsys):
+    """MODE_TEST=1 oublié dans une vraie fenêtre Windows (hors pytest) : annoncé, pas silencieux."""
+    monkeypatch.setattr(S, "_SIGNALEES", set())
+    monkeypatch.setattr(S.os, "name", "nt")
+    monkeypatch.delitem(sys.modules, "pytest")
+    assert S.windows_reel() is False
+    monkeypatch.undo()
+    assert "MODE TEST, tes vrais disques" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="chemin POSIX")
+def test_V5_sans_liens_durs_jamais_d_ecrasement(monkeypatch, tmp_path):
+    """FAT/exFAT (pas de liens durs) : placement par réservation exclusive, toujours sans écrasement."""
+    import errno
+
+    def pas_de_lien(*a):
+        raise OSError(errno.EPERM, "pas de liens durs")
+    monkeypatch.setattr(S.os, "link", pas_de_lien)
+    (tmp_path / "a").write_bytes(b"A")
+    S.deplacer_sans_ecraser(str(tmp_path / "a"), str(tmp_path / "b"))
+    assert (tmp_path / "b").read_bytes() == b"A" and not (tmp_path / "a").exists()
+    (tmp_path / "c").write_bytes(b"C")
+    with pytest.raises(FileExistsError):
+        S.deplacer_sans_ecraser(str(tmp_path / "c"), str(tmp_path / "b"))
+    assert (tmp_path / "b").read_bytes() == b"A" and (tmp_path / "c").read_bytes() == b"C"

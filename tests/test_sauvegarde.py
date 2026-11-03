@@ -572,7 +572,7 @@ def test_R4_dossier_illisible_compte_comme_erreur(env, capsys, monkeypatch):
     real_walk = os.walk
 
     def walk(top, onerror=None, **kw):
-        if onerror and os.path.normcase(top).endswith("Phototheque"):
+        if onerror and os.path.normcase(top).endswith(os.path.normcase("Phototheque")):
             onerror(PermissionError("refusé"))
         return real_walk(top, onerror=onerror, **kw)
     monkeypatch.setattr(B.os, "walk", walk)
@@ -774,3 +774,65 @@ def test_L11_A_nouvelle_avec_terminal_sans_question(env, capsys, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda *a: (_ for _ in ()).throw(AssertionError("question posée")))
     sv(env, capsys, autre, "--nouvelle")
     assert B.lire_marqueur(autre)
+
+
+# ============================================================================= V : relecture Claude Code (nov. 2026)
+
+def _lien_dossier(lien, cible):
+    if os.name == "nt":                                         # une vraie JONCTION (os.walk la suivrait)
+        import subprocess
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(lien), str(cible)], check=True, capture_output=True)
+    else:
+        os.symlink(str(cible), str(lien), target_is_directory=True)
+
+
+def test_V1_walk_ne_suit_ni_liens_ni_jonctions(tmp_path):
+    lib = tmp_path / "Phototheque"
+    (lib / "Photos").mkdir(parents=True)
+    (lib / "Photos" / "a.jpg").write_bytes(b"a")
+    prive = tmp_path / "Documents_prives"
+    prive.mkdir()
+    (prive / "releve.pdf").write_bytes(b"x")
+    _lien_dossier(lib / "Papiers", prive)
+    try:
+        os.symlink(str(prive / "releve.pdf"), str(lib / "Photos" / "lien.pdf"))
+        lien_fichier = True
+    except OSError:                                             # Windows sans droits de création de lien
+        lien_fichier = False
+    errors = []
+    rels = [rel for rel, _ in B._walk(str(lib), errors)]
+    assert rels == [os.path.join("Photos", "a.jpg")]
+    assert len([e for e in errors if isinstance(e, B.LienNonSuivi)]) == 1 + lien_fichier
+
+
+def test_V2_jonction_signalee_et_non_copiee(env, capsys):
+    prive = env.tmp / "Documents_prives"
+    prive.mkdir()
+    (prive / "releve.pdf").write_bytes(b"x")
+    _lien_dossier(os.path.join(env.lib, "Papiers"), prive)
+    out = sv(env, capsys, env.bk)
+    assert "1 lien(s) ou jonction(s) dans la photothèque" in out and "releve" not in out and "Papiers" not in out
+    assert not any("releve" in f for f in all_files(env.bk))
+    c = sqlite3.connect(env.db)
+    assert c.execute("SELECT copie_complete FROM sauvegardes").fetchone()[0] == 0     # jamais « complète »
+    c.close()
+
+
+def test_V3_points_d_analyse_ordinaires_copies(monkeypatch, tmp_path):
+    """Un fichier compressé (WOF), dédupliqué ou OneDrive est un point d'analyse mais PAS un lien : copié."""
+    import stat
+    from types import SimpleNamespace
+    (tmp_path / "a.jpg").write_bytes(b"a")
+    real = os.lstat
+
+    def lstat(p, *a, **k):
+        st = real(p, *a, **k)
+        if str(p).endswith("a.jpg"):
+            return SimpleNamespace(st_mode=st.st_mode, st_file_attributes=0x400, st_reparse_tag=0x80000017)
+        return st
+    monkeypatch.setattr(B.os, "lstat", lstat)
+    assert B._est_lien(str(tmp_path / "a.jpg")) is False
+    assert [r for r, _ in B._walk(str(tmp_path))] == ["a.jpg"]
+    monkeypatch.setattr(B.os, "lstat", lambda p, *a, **k: SimpleNamespace(
+        st_mode=stat.S_IFDIR, st_file_attributes=0x400, st_reparse_tag=0xA0000003))
+    assert B._est_lien(str(tmp_path)) is True                          # jonction

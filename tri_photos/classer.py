@@ -27,6 +27,7 @@ import hashlib
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
+from . import socle as _S_
 from . import inventaire as I
 from . import chemins as P
 from . import volumes as V
@@ -1004,6 +1005,25 @@ def _invalider(db, racine):
     invalider_estampille(racine, base_id, I.S.epoque(db, "phototheque"))
 
 
+def _disque_absent(db, racine, real):
+    """Raison de refuser (texte) si la photothèque d'une session n'est pas là, sinon None. Copie réelle :
+    numéro de série du disque ET marqueur de la photothèque ; essai : le dossier doit exister."""
+    pourquoi = V.identifier(db, racine)
+    if pourquoi:
+        return pourquoi
+    prot = I.S.protected_ancestor(os.path.join(racine, "x"))
+    if prot and prot[1] in ("sauvegarde", "quarantaine"):
+        return f"ce dossier est dans une {prot[1]} TriPhotos, pas la photothèque"
+    if not real:
+        return None
+    base_id = (db.execute("SELECT valeur FROM meta WHERE cle='base_id'").fetchone() or [""])[0]
+    if not I.S.is_marked_P(racine):
+        return "pas de marqueur de photothèque dans ce dossier"
+    if I.S.base_id_of_P(racine) != base_id:
+        return "la photothèque trouvée appartient à une autre base (marqueur)"
+    return None
+
+
 def is_trial_filter(filtre):
     """Une session d'ESSAI = un échantillon (quelle que soit sa racine)."""
     try:
@@ -1037,7 +1057,17 @@ def cmd_annuler(args):
     n = db.execute(f"SELECT COUNT(*) FROM journal WHERE status IN ('copie','en_cours') AND session IN "
                    f"({','.join('?' * len(ids))})", ids).fetchone()[0]
     real = [i for i in ids if i in reels]
-    if real and not args.oui:
+    for i in ids:                                   # règle 9 : le disque d'abord, AVANT toute question
+        rac = db.execute("SELECT racine FROM sessions WHERE id=?", (i,)).fetchone()[0]
+        pourquoi = _disque_absent(db, rac, real=i in reels)
+        if pourquoi:
+            sys.exit(f"Annulation REFUSÉE : le disque de la photothèque de la session {i} n'est pas là ou n'est pas "
+                     f"reconnu ({pourquoi}). Branche-le puis relance. Rien n'a été modifié."
+                     + ("" if i in reels else "\n(Essai dont tu as supprimé le dossier toi-même : recrée un dossier vide "
+                        f"« {rac} » puis relance.)"))
+    if real:                                        # copie RÉELLE : toujours la confirmation tapée (--oui ignoré)
+        if args.oui:
+            print("(--oui ne vaut pas pour une copie réelle : confirmation demandée quand même)")
         rac = db.execute("SELECT racine FROM sessions WHERE id=?", (real[0],)).fetchone()[0]
         print(f"⚠ La session {real[0]} est une COPIE RÉELLE vers {rac} : l'annuler SUPPRIME jusqu'à {n} fichiers "
               "de la photothèque.\n  Si tu as déjà fait le ménage des sources, ce serait leur SEUL exemplaire.")
@@ -1049,6 +1079,12 @@ def cmd_annuler(args):
         if rep.strip().lower() not in ("o", "oui", "y", "yes"):
             sys.exit("Annulation abandonnée.")
     for i in ids:                                   # de la plus récente à la plus ancienne
+        V.suivre(db, I._swap)                       # la confirmation a pu attendre : disque REvérifié juste avant
+        rac = db.execute("SELECT racine FROM sessions WHERE id=?", (i,)).fetchone()[0]
+        pourquoi = _disque_absent(db, rac, real=i in reels)
+        if pourquoi:
+            sys.exit(f"Annulation REFUSÉE : le disque de la photothèque de la session {i} a changé pendant la "
+                     f"confirmation ({pourquoi}). Rien n'a été modifié pour cette session.")
         annuler_session(db, i)
 
 
@@ -1079,11 +1115,14 @@ def annuler_session(db, session):
                 db.execute("""DELETE FROM journal WHERE session=? AND dest=? COLLATE NOCASE AND status='deja_present'""",
                            (other, d))
                 continue
+            if j["sha256"] in confied:                   # AVANT l'existence : jamais « annulé », présent ou pas
+                if os.path.isfile(d):
+                    stats["contenu CONFIÉ par le ménage : CONSERVÉ (jamais supprimé)"] += 1
+                else:
+                    stats["contenu CONFIÉ par le ménage, ABSENT de la photothèque : attendu quand même"] += 1
+                continue                                 # la ligne reste « copie » : la session ne se clôt pas
             if not os.path.isfile(d):
                 stats["déjà absent"] += 1
-            elif j["sha256"] in confied:
-                stats["contenu CONFIÉ par le ménage : CONSERVÉ (jamais supprimé)"] += 1
-                continue                                 # la ligne reste « copie » : la session ne se clôt pas
             elif j["sha256"] is None or os.path.getsize(d) != j["size"] or sha_file(d) != j["sha256"]:
                 stats["modifié ou non vérifiable : CONSERVÉ"] += 1
             else:
@@ -1117,8 +1156,12 @@ def annuler_session(db, session):
     if kept:
         print("  Les contenus confiés ont été gardés : leurs sources ont été écartées ou supprimées par le ménage,\n"
               "  cette copie est peut-être la seule. La session reste active.")
+    if any(k.startswith("contenu CONFIÉ par le ménage, ABSENT") for k in stats):
+        print(f"  ⚠ Des contenus confiés manquent dans la photothèque : « {P.CMD} menage restaurer » les y recopie\n"
+              f"  (depuis la quarantaine ou la sauvegarde) ; « {P.CMD} menage renoncer » si tu les as supprimés exprès.")
 
 
+@_S_.ferme_bases
 def main_args(argv):
     ap = argparse.ArgumentParser(prog="trier.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1148,6 +1191,7 @@ def main_args(argv):
         args.func(args)
 
 
+@_S_.ferme_bases
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

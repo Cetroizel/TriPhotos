@@ -16,6 +16,7 @@ import pathlib
 import time
 from datetime import datetime
 
+from . import socle as _S_
 from . import chemins as P
 from . import volumes as V
 
@@ -202,7 +203,7 @@ def state(db_path, regles):
     st["racine"], st["racine_ok"], st["regles_err"] = rules_racine(regles)
     if not st["db"]:
         return st
-    db = sqlite3.connect(ro_uri(db_path), uri=True, timeout=30)
+    db = _S_.connecter(ro_uri(db_path), uri=True, timeout=30)
     has = {t for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "runs" in has:
         roots, phones = [], set()
@@ -496,7 +497,7 @@ class Assistant:
             if not self.choisir_destination():
                 return
         run("classer", ["plan", *self.dbarg, "--regles", self.regles])
-        if os.name == "nt" and yes("Ouvrir plan.csv dans Excel ?"):
+        if _S_.windows_reel() and yes("Ouvrir plan.csv dans Excel ?"):
             open_in_explorer(P.CSV)
         pause()
 
@@ -529,7 +530,7 @@ class Assistant:
             print(f"L'essai sera copié dans : {dest}")
             if yes("Lancer l'essai ?", default=True):
                 run("classer", ["appliquer", "--echantillon", "5", "--racine", dest, *self.dbarg])
-                if os.name == "nt" and yes("Ouvrir le dossier d'essai pour regarder ?", default=True):
+                if _S_.windows_reel() and yes("Ouvrir le dossier d'essai pour regarder ?", default=True):
                     open_in_explorer(dest)
                 print("\nQuand tu as regardé : Appliquer > Annuler les essais, puis Appliquer > Copie réelle.")
                 pause()
@@ -597,7 +598,7 @@ class Assistant:
         budget = ask_number("Taille du tirage, en Go :", 3, 0.1, 500)
         if yes("Lancer le tirage ?", default=True):
             run("souvenirs", ["--phototheque", lib, "--sortie", out, "--budget", f"{budget:g}"])
-            if os.name == "nt" and yes("Ouvrir le dossier du tirage ?"):
+            if _S_.windows_reel() and yes("Ouvrir le dossier du tirage ?"):
                 open_in_explorer(out)
             pause()
 
@@ -607,7 +608,7 @@ class Assistant:
         if not os.path.isfile(self.db):
             return []
         try:
-            c = sqlite3.connect(ro_uri(self.db), uri=True, timeout=30)
+            c = _S_.connecter(ro_uri(self.db), uri=True, timeout=30)
             try:
                 return c.execute(sql, args).fetchall()
             finally:
@@ -622,7 +623,7 @@ class Assistant:
         if rows:
             from . import sauvegarde as SV
             try:
-                c = sqlite3.connect(ro_uri(self.db), uri=True, timeout=30)
+                c = _S_.connecter(ro_uri(self.db), uri=True, timeout=30)
                 try:
                     for sid, cible in rows:
                         found = SV.retrouver(c, sid, cible)
@@ -700,7 +701,7 @@ class Assistant:
                                 ("disques", "Disques branchés et disques connus"),
                                 ("deplacer", "J'ai déplacé un dossier déjà scanné : mettre la base à jour"),
                                 ("verifier", "Vérifier les copies d'un téléphone"),
-                                ("rapport", "Rapport détaillé de l'inventaire (contient des chemins)"),
+                                ("rapport", "Rapport détaillé de l'inventaire (dossiers, sans noms de fichiers)"),
                                 ("lisezmoi", "Ouvrir le mode d'emploi (LISEZMOI.md)")])
         if k == "annuler":
             sess = st["essais"] + st["reels"]

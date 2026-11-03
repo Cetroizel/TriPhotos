@@ -17,7 +17,7 @@ sys.path.insert(0, HERE)
 from tri_photos import volumes as V          # noqa: E402
 from tri_photos import inventaire as I       # noqa: E402
 from tri_photos import classer as C          # noqa: E402
-from test_classer import jpeg, rules         # noqa: E402
+from test_classer import jpeg, rules, annuler_reel          # noqa: E402
 
 
 @pytest.fixture
@@ -30,7 +30,7 @@ def disques(tmp_path, monkeypatch):
 
 
 def trier(*args):
-    r = subprocess.run([sys.executable, TRIER, *map(str, args)], capture_output=True, text=True, timeout=300)
+    r = subprocess.run([sys.executable, TRIER, *map(str, args)], capture_output=True, encoding="utf-8", errors="replace", timeout=300)
     return r
 
 
@@ -169,7 +169,7 @@ def test_A4_phototheque_sur_un_disque_qui_change_de_lettre(tmp_path, disques, ca
     assert not (tmp_path / "E").exists()
     r = sqlite3.connect(db).execute("SELECT racine FROM sessions").fetchone()[0]
     assert r == str(tmp_path / "F" / "Phototheque")
-    C.main_args(["annuler", "--db", db, "--session", "1", "--oui"])                    # annuler retrouve la photothèque
+    annuler_reel(["annuler", "--db", db, "--session", "1", "--oui"])                    # annuler retrouve la photothèque
     left = [f for dp, _, fs in os.walk(tmp_path / "F") for f in fs if "_TriPhotos" not in dp]
     assert left == []
 
@@ -196,7 +196,7 @@ def test_A6_deplacer_a_la_main_suit_aussi_la_phototheque(tmp_path, disques):
                  "--nouveau", str(tmp_path / "E" / "Photos_rangees"), "--db", db])
     assert sqlite3.connect(db).execute("SELECT racine FROM sessions").fetchone()[0] == \
         str(tmp_path / "E" / "Photos_rangees")
-    C.main_args(["annuler", "--db", db, "--session", "1", "--oui"])
+    annuler_reel(["annuler", "--db", db, "--session", "1", "--oui"])
     assert [f for dp, _, fs in os.walk(tmp_path / "E") for f in fs if "_TriPhotos" not in dp] == []
 
 
@@ -264,9 +264,10 @@ def test_E4_base_d_avant_le_suivi_rattrapee(tmp_path, disques):
 
 
 def test_E5_volume_of_prefixe_exact():
-    ms = {os.sep + "x" + os.sep + "E" + os.sep: {"serial": "A"}, os.sep + "x" + os.sep + "EE" + os.sep: {"serial": "B"}}
-    assert V.volume_of(os.sep + os.path.join("x", "EE", "a.jpg"), ms)[1]["serial"] == "B"
-    assert V.volume_of(os.sep + os.path.join("x", "E", "a.jpg"), ms)[1]["serial"] == "A"
+    x = os.path.abspath(os.sep + "x")                               # Windows : « C:\\x », ailleurs « /x »
+    ms = {os.path.join(x, "E") + os.sep: {"serial": "A"}, os.path.join(x, "EE") + os.sep: {"serial": "B"}}
+    assert V.volume_of(os.path.join(x, "EE", "a.jpg"), ms)[1]["serial"] == "B"
+    assert V.volume_of(os.path.join(x, "E", "a.jpg"), ms)[1]["serial"] == "A"
     assert V.volume_of("android://X/sdcard/a.jpg", ms) == (None, None)
     assert V.volume_of("[disque débranché A]" + os.sep + "a.jpg", ms) == (None, None)
 

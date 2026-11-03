@@ -56,6 +56,7 @@ GROUPES = {
 def main(argv):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")      # console Windows
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")      # messages d'arrêt (sys.exit) compris
     if argv and argv[0] in ("-h", "--help", "aide"):
         print(__doc__)
         return

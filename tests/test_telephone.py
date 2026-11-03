@@ -121,7 +121,7 @@ def sha(b):
 
 def pc_scan(tmp_path, folder, db):
     r = subprocess.run([sys.executable, TRIER, "scan", str(folder), "--db", db],
-                       capture_output=True, text=True)
+                       capture_output=True, encoding="utf-8", errors="replace")
     assert r.returncode == 0, r.stderr
 
 
@@ -730,7 +730,7 @@ def test_X3_dossier_temporaire_jamais_inventorie(phone, tmp_path):
 
 def _rapport(db):
     r = subprocess.run([sys.executable, TRIER, "rapport", "--db", db],
-                       capture_output=True, text=True)
+                       capture_output=True, encoding="utf-8", errors="replace")
     assert r.returncode == 0, r.stderr
     return r.stdout
 
@@ -893,3 +893,27 @@ def test_M10_ancien_dossier_introuvable_avertit(phone, tmp_path, capsys):
     capsys.readouterr()
     run("copier", "--db", db, "--dest", str(tmp_path / "copies_telephones"))
     assert "introuvable (disque débranché ?)" in capsys.readouterr().out
+
+
+# ============================================================================= V : relecture Claude Code (nov. 2026)
+
+def test_V1_fichier_apparu_avant_placement_jamais_ecrase(phone, tmp_path, monkeypatch):
+    """Constat 9 : un fichier qui apparaît au nom choisi juste avant le placement n'est jamais écrasé."""
+    put(phone, "DCIM/Camera/a.jpg", b"\xff\xd8\xff A")
+    db = str(tmp_path / "i.db")
+    run("scan", "--db", db)
+    real = A._S_.deplacer_sans_ecraser
+    vu = []
+
+    def course(src, dst):
+        if not vu:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            open(dst, "wb").write(b"fichier d'un synchroniseur")
+            vu.append(dst)
+        return real(src, dst)
+    monkeypatch.setattr(A._S_, "deplacer_sans_ecraser", course)
+    run("copier", "--db", db, "--dest", str(tmp_path / "Pixel"))
+    d = dest(tmp_path) / "sdcard" / "DCIM" / "Camera"
+    assert (d / "a.jpg").read_bytes() == b"fichier d'un synchroniseur"
+    assert (d / "a (2).jpg").read_bytes() == b"\xff\xd8\xff A"
+    assert copies(db)["a.jpg"]["status"] == "ok"

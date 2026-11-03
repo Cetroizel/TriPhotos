@@ -33,6 +33,7 @@ import subprocess
 from collections import Counter, defaultdict
 from datetime import datetime
 
+from . import socle as _S_
 from . import inventaire as I
 from . import chemins as P
 from . import volumes as V
@@ -604,8 +605,13 @@ def cmd_copier(args):
                         why = _verify(got, r)
                         if why is None:
                             os.makedirs(local_dir, exist_ok=True)
-                            final = targets.get(os.path.join(local_dir, safe_name(r["name"])))
-                            os.replace(got, final)          # place définitive seulement si vérifié
+                            while True:                     # place définitive seulement si vérifié, sans écraser
+                                final = targets.get(os.path.join(local_dir, safe_name(r["name"])))
+                                try:
+                                    _S_.deplacer_sans_ecraser(got, final)
+                                    break
+                                except FileExistsError:     # apparu entre-temps (synchroniseur…) : autre nom
+                                    continue
                             status = "ok"
                     except OSError as e:
                         why = f"{type(e).__name__}: {e}"
@@ -710,6 +716,7 @@ def cmd_verifier(args):
 
 # ----------------------------------------------------------------------------- main
 
+@_S_.ferme_bases
 def main_args(argv):
     ap = argparse.ArgumentParser(prog="trier.py telephone", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -744,6 +751,7 @@ def main_args(argv):
         args.func(args)
 
 
+@_S_.ferme_bases
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

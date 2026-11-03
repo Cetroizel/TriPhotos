@@ -15,7 +15,7 @@ from tri_photos import chemins as P  # noqa: E402
 
 def trier(*args, cwd=None, base=BASE):
     return subprocess.run([sys.executable, os.path.join(base, "trier.py"), *map(str, args)],
-                          capture_output=True, text=True, cwd=cwd, timeout=120)
+                          capture_output=True, encoding="utf-8", errors="replace", cwd=cwd, timeout=120)
 
 
 @pytest.fixture
@@ -26,8 +26,10 @@ def outil(tmp_path):
     # uniquement l'outil : jamais les données (travail, copies des téléphones : des centaines de Go)
     shutil.copytree(os.path.join(BASE, "tri_photos"), dst / "tri_photos",
                     ignore=shutil.ignore_patterns("__pycache__"))
-    for f in ("trier.py", "regles.toml"):
+    for f in ("trier.py", "regles.exemple.toml"):
         shutil.copy(os.path.join(BASE, f), dst / f)
+    # jamais TES règles (absentes d'un clone, et propres à ton PC) : l'exemple livré avec l'outil
+    shutil.copy(os.path.join(BASE, "regles.exemple.toml"), dst / "regles.toml")
     return dst
 
 

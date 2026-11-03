@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import platform
+import sqlite3
 from datetime import datetime
 
 # ----------------------------------------------------------------------------- noms posés sur les disques
@@ -47,13 +48,53 @@ def bump(db, *noms):
                    (nom,))
 
 
+# ----------------------------------------------------------------------------- simulations (tests seulement)
+# Les tests simulent disques, démarrages et identité par des variables d'environnement. Elles ne sont lues
+# que si TRIPHOTOS_MODE_TEST=1 (posé par tests/conftest.py) ; sinon elles sont IGNORÉES, avec un avertissement :
+# une variable oubliée dans une fenêtre ne peut jamais « prouver » une sauvegarde ou fausser un disque.
+MODE_TEST = "TRIPHOTOS_MODE_TEST"
+_SIGNALEES = set()
+
+
+def windows_reel():
+    """Vrai Windows, hors tests : les sondes du matériel (registre, disques, lettres) et les fenêtres de
+    l'Explorateur n'agissent que là. En mode test, le matériel est UNIQUEMENT celui qui est simulé (les tests
+    donnent alors le même résultat sous Windows que sous Linux)."""
+    if os.name != "nt":
+        return False
+    if os.environ.get(MODE_TEST) != "1":
+        return True
+    if "pytest" not in sys.modules and MODE_TEST not in _SIGNALEES:     # oubliée dans une fenêtre ?
+        _SIGNALEES.add(MODE_TEST)
+        print(f"⚠ {MODE_TEST}=1 : MODE TEST, tes vrais disques et ton Windows sont IGNORÉS (aucune sauvegarde ne "
+              f"pourra être prouvée). Si ce n'est pas voulu : Remove-Item Env:{MODE_TEST}", file=sys.stderr)
+    return False
+
+
+def simulation(var):
+    """Valeur de la variable de simulation var, ou None (absente, ou mode test non activé)."""
+    v = os.environ.get(var)
+    if not v:
+        return None
+    if os.environ.get(MODE_TEST) == "1":
+        if var not in _SIGNALEES:
+            _SIGNALEES.add(var)
+            print(f"⚠ MODE TEST : {var} simule le matériel (jamais sur tes vraies photos).", file=sys.stderr)
+        return v
+    if var not in _SIGNALEES:
+        _SIGNALEES.add(var)
+        print(f"⚠ {var} est définie dans cette fenêtre mais IGNORÉE (réservée aux tests). Tu peux la retirer : "
+              f"Remove-Item Env:{var}", file=sys.stderr)
+    return None
+
+
 # ----------------------------------------------------------------------------- identité de l'ordinateur
 def machine_guid():
     """Identifiant Windows de l'installation (registre), ou None ailleurs / si illisible."""
-    env = os.environ.get("TRIPHOTOS_MACHINE_ID")         # tests
+    env = simulation("TRIPHOTOS_MACHINE_ID")             # tests
     if env:
         return env
-    if os.name != "nt":
+    if not windows_reel():
         return None
     try:
         import winreg
@@ -140,6 +181,50 @@ def poser_marqueur_P(racine, base_id):
         with open(p, "w", encoding="utf-8") as f:
             f.write("Photothèque TriPhotos. Ne pas supprimer ce dossier : il contient les registres qui protègent "
                     f"tes photos.\nbase={base_id}\ncreee={datetime.now().isoformat(timespec='seconds')}\n")
+
+
+# ----------------------------------------------------------------------------- bases ouvertes
+# Toute connexion SQLite de l'outil passe par connecter() ; les commandes (décorées par @ferme_bases) les
+# referment en sortant, même sur erreur. Sans cela, l'assistant (un seul processus) garderait la base ouverte :
+# sous Windows, son disque ne pourrait plus être éjecté ni son dossier déplacé.
+_BASES = []
+
+
+class _Connexion(sqlite3.Connection):
+    """Une connexion ordinaire, mais qui accepte une référence faible."""
+
+
+def connecter(*a, **kw):
+    """sqlite3.connect, notée (par référence faible : une connexion abandonnée reste libérable)."""
+    import weakref
+    c = sqlite3.connect(*a, factory=_Connexion, **kw)
+    _BASES.append(weakref.ref(c))
+    return c
+
+
+def fermer_bases(garder=0):
+    while len(_BASES) > garder:
+        c = _BASES.pop()()
+        if c is not None:
+            try:
+                c.close()
+            except Exception:
+                pass
+
+
+def ferme_bases(f):
+    """Décorateur des points d'entrée : en sortant (même sur erreur), la commande ferme les bases qu'elle a
+    ouvertes, et seulement celles-là (une commande appelée par une autre ne ferme pas la base de l'appelante)."""
+    import functools
+
+    @functools.wraps(f)
+    def g(*a, **kw):
+        avant = len(_BASES)
+        try:
+            return f(*a, **kw)
+        finally:
+            fermer_bases(avant)                  # seulement celles ouvertes PENDANT cette commande
+    return g
 
 
 def base_id_of_P(racine):
@@ -270,7 +355,7 @@ def confies(db, racine=None, extra_dirs=()):
 def _env_prefix_map(var, path):
     """Tests : {préfixe de dossier: valeur} ; la valeur du plus long préfixe qui contient path."""
     import json
-    m = json.loads(os.environ[var])
+    m = json.loads(simulation(var))
     k = os.path.normcase(os.path.abspath(path)).rstrip("\\/") + os.sep
     best = None
     for pre in m:
@@ -339,9 +424,9 @@ def disque_physique(path):
     """Identifiant du DISQUE PHYSIQUE (pas de la partition) qui porte path, ou None si inconnu.
     Deux partitions C: et D: d'un même disque donnent le même identifiant. À comparer en direct :
     les numéros de disque peuvent changer d'un démarrage à l'autre."""
-    if os.environ.get("TRIPHOTOS_DISQUES"):
+    if simulation("TRIPHOTOS_DISQUES"):
         return _env_prefix_map("TRIPHOTOS_DISQUES", path)
-    if os.name != "nt":
+    if not windows_reel():
         return None
     try:
         return _win_disk_number(path)
@@ -376,10 +461,10 @@ def boot_id():
     démarrage) ; « u:<n> » si ce n'est pas sûr (« démarrage rapide » après « Arrêter », sortie d'hibernation :
     la mémoire a pu survivre) ; None si illisible (seul un débranchement observé prouvera une sauvegarde).
     Jamais d'après l'horloge : une mise à l'heure ferait croire à un redémarrage."""
-    env = os.environ.get("TRIPHOTOS_BOOT")
+    env = simulation("TRIPHOTOS_BOOT")
     if env:
         return env if ":" in env else f"b:{env}"
-    if os.name != "nt":
+    if not windows_reel():
         return None
     try:
         n = _reg_dword(r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters",
@@ -466,7 +551,25 @@ def deplacer_sans_ecraser(src, dst):
     if os.name == "nt":
         os.rename(s, d)                                   # Windows : refuse si la destination existe
     else:
-        os.link(s, d)                                     # POSIX : link refuse aussi si elle existe
+        import errno
+        try:
+            os.link(s, d)                                 # POSIX : link refuse aussi si elle existe
+        except OSError as e:
+            if e.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS):
+                raise
+            # système de fichiers sans liens durs (FAT, exFAT, certains montages) : on RÉSERVE le nom
+            # (création exclusive, refusée s'il existe), puis le renommage ne remplace que notre réservation
+            fd = os.open(d, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.close(fd)
+            try:
+                os.rename(s, d)
+            except BaseException:
+                try:
+                    os.unlink(d)
+                except OSError:
+                    pass
+                raise
+            return
         os.unlink(s)
 
 

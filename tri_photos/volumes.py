@@ -22,6 +22,7 @@ import os
 import json
 import sqlite3
 from datetime import datetime
+from . import socle as _S_
 
 FAKE_ENV = "TRIPHOTOS_VOLUMES"     # tests : {"<dossier>": {"serial": "..." | null, "label": "..."}}
 PARK = "[disque débranché {serial}]"
@@ -101,11 +102,12 @@ def _win_letters():
 
 def letters():
     """Toutes les lettres occupées : {racine : {serial, label} ou None si non identifiable}."""
-    fake = os.environ.get(FAKE_ENV)
+    from . import socle
+    fake = socle.simulation(FAKE_ENV)
     if fake:
         return {_sep_end(m): (v if v and v.get("serial") else None)
                 for m, v in json.loads(fake).items() if os.path.isdir(m)}
-    if os.name != "nt":
+    if not socle.windows_reel():
         return {}
     try:
         return _win_letters()
@@ -154,6 +156,32 @@ def record(db, paths, ls=None):
             db.execute("INSERT OR REPLACE INTO volumes (serial, mount, label, seen) VALUES (?,?,?,?)",
                        (v["serial"], m, v.get("label") or "", _now()))
     db.commit()
+
+
+def identifier(db, path, ls=None):
+    """Le disque attendu porte-t-il bien ce chemin (règle 9) ? None si oui, sinon la raison (texte).
+    Le numéro de série noté pour ce chemin doit être celui du volume vu à cette lettre. Sans numéro noté
+    (ancienne base, système sans lettres), on se contente de l'existence du dossier."""
+    if not path or is_parked(path):
+        return "disque débranché"
+    if not os.path.isdir(path):
+        return "dossier introuvable (disque débranché ?)"
+    try:
+        db.executescript(SCHEMA)
+        rows = db.execute("SELECT serial, mount FROM volumes").fetchall()
+    except Exception:
+        rows = []
+    k = _key(os.path.abspath(path))
+    attendu, best = None, None
+    for serial, mount in rows:
+        if mount and not is_parked(mount) and k.startswith(_key(mount)) and (best is None or len(mount) > len(best)):
+            attendu, best = serial, mount
+    if attendu is None:
+        return None
+    _m, v = volume_of(path, mounts(ls))
+    if not v or v["serial"] != attendu:
+        return f"un autre disque occupe cette lettre (attendu : n° {attendu})"
+    return None
 
 
 def _sample_ok(db, prefix_old, prefix_new, swap):
@@ -334,6 +362,7 @@ def moved_library(db, racine):
     return None
 
 
+@_S_.ferme_bases
 def main(argv=None):
     """trier.py disques : lettres de lecteur, numéros de série, et ce que la base en sait."""
     import argparse
@@ -363,7 +392,7 @@ def main(argv=None):
           "Numéro de démarrage de Windows : illisible (une sauvegarde ne pourra être prouvée que par débranchement)")
     if os.path.isfile(args.db):
         import pathlib
-        db = sq.connect(pathlib.Path(os.path.abspath(args.db)).as_uri() + "?mode=ro", uri=True)
+        db = _S_.connecter(pathlib.Path(os.path.abspath(args.db)).as_uri() + "?mode=ro", uri=True)
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='volumes'").fetchone():
             print("--- Disques connus de la base ---")
             here = {v["serial"]: m for m, v in ms.items()}

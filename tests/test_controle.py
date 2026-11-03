@@ -14,7 +14,7 @@ from tri_photos import controle as K          # noqa: E402
 import shutil                                  # noqa: E402
 import subprocess                              # noqa: E402
 from tri_photos import classer as C           # noqa: E402
-from test_classer import _setup_lib, app, files_in, plan, rules, jpeg, scan   # noqa: E402
+from test_classer import _setup_lib, app, files_in, plan, rules, jpeg, scan, annuler_reel    # noqa: E402
 
 
 def ctl(db, *extra):
@@ -177,7 +177,7 @@ def test_E6_session_annulee_ne_compte_plus(tmp_path, capsys):
     from tri_photos import classer as C
     db, lib = _setup_lib(tmp_path)
     app(db)
-    C.main_args(["annuler", "--db", db, "--session", "1", "--oui"])
+    annuler_reel(["annuler", "--db", db, "--session", "1", "--oui"])
     capsys.readouterr()
     assert ctl(db) == 1
     assert "reste à copier" in capsys.readouterr().out

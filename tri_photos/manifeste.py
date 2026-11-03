@@ -8,6 +8,9 @@ Après le transfert, sur le nouvel ordinateur (aucune base nécessaire) :
 Le manifeste (manifeste_transfert.tsv, à la racine de TriPhotos) contient les chemins relatifs,
 tailles et empreintes SHA-256. Il reste chez toi ; ses lignes contiennent des noms de fichiers.
 Les sorties à l'écran ne contiennent que des nombres (sauf --exemples).
+Le manifeste NE COUVRE PAS travail\\ (la base) ni regles.toml : ils sont propres à chaque ordinateur et ne
+sont pas transférés (une base par ordinateur). La base de l'ancien ordinateur y reste : elle seule connaît
+ses lots du ménage, ses contenus confiés et ses preuves de sauvegarde.
 """
 import os
 import sys
@@ -18,6 +21,7 @@ import argparse
 from collections import Counter
 from datetime import datetime
 
+from . import socle as _S_
 from . import chemins as P
 
 NAME = "manifeste_transfert.tsv"
@@ -37,7 +41,7 @@ def _known(db_path):
     if not os.path.isfile(db_path):
         return {}
     try:
-        db = sqlite3.connect(pathlib.Path(os.path.abspath(db_path)).as_uri() + "?mode=ro", uri=True, timeout=30)
+        db = _S_.connecter(pathlib.Path(os.path.abspath(db_path)).as_uri() + "?mode=ro", uri=True, timeout=30)
         rows = db.execute("SELECT path, size, mtime, sha256 FROM files WHERE sha256 IS NOT NULL").fetchall()
         db.close()
     except sqlite3.Error:
@@ -84,6 +88,9 @@ def creer(base, db_path, out=print):
         f"({relus} empreintes calculées, les autres reprises de la base).")
     out("Copie-le AVEC le dossier (il est à la racine de TriPhotos), puis sur l'autre ordinateur : "
         f"« {P.CMD} manifeste verifier ».")
+    out("⚠ Il ne couvre PAS travail\\ (la base de CET ordinateur : lots du ménage, contenus confiés, preuves) :\n"
+        "  elle reste ici et n'est pas transférée. Ne supprime jamais le dossier TriPhotos de cet ordinateur\n"
+        "  avant d'en avoir fini avec son ménage (LISEZMOI, sections 13 et 15).")
 
 
 def verifier(base, exemples=0, out=print):
@@ -128,13 +135,15 @@ def verifier(base, exemples=0, out=print):
         for r in rels:
             out(f"     {r}")
     if res["ok"] == len(entries):
-        out("VERDICT : transfert COMPLET et intact.")
+        out(f"VERDICT : transfert COMPLET et intact ({' et '.join(DOSSIERS)} ; la base et les règles, propres à "
+            "chaque ordinateur, ne font pas partie du transfert).")
         return
     out("VERDICT : transfert INCOMPLET — recopie les fichiers manquants ou abîmés depuis l'ancien ordinateur "
         "(robocopy reprend sans tout refaire), puis relance la vérification. N'efface RIEN là-bas avant.")
     sys.exit(1)
 
 
+@_S_.ferme_bases
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

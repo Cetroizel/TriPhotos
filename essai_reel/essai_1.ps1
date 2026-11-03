@@ -48,7 +48,7 @@ $lines = Get-Content -LiteralPath $modele -Encoding UTF8 | ForEach-Object {
     if ($_ -match '^racine\s*=') { "racine = '$Essai\Phototheque'" } else { $_ } }
 [IO.File]::WriteAllLines($Regles, $lines, (New-Object Text.UTF8Encoding $false))
 
-Etape "2. Scan";                 Py scan $Src --db $Db
+Etape "2. Scan";                 Py scan $Src --db $Db; MarquerEssai
 Etape "3. Plan";                 Py plan --db $Db --regles $Regles --csv "$Essai\plan.csv"
 Etape "4. Appliquer (réel, dans la photothèque d'essai)"; Py appliquer --db $Db
 Etape "5. Contrôle complet";     Py controle --complet --db $Db

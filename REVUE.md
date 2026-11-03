@@ -55,8 +55,11 @@ Mode d'emploi complet : `LISEZMOI.md`.
    sources ; ils protègent même si la base est perdue ou remplacée.
 7. **Toute coupure (Ctrl+C, plantage, câble arraché) laisse un état récupérable** : écriture anticipée
    (intention → geste → résultat), rapprochement au lancement suivant, jamais résolu par une suppression.
-8. **Confidentialité** : aucun nom de photo à l'écran sans `--exemples` (y compris dans les erreurs).
-9. **Le disque est identifié avant chaque geste** (numéro de série à la lettre attendue) ; sinon « en attente ».
+8. **Confidentialité** : aucun nom de photo (fichier) à l'écran sans `--exemples` (y compris dans les erreurs
+   et `rapport`, qui montre les dossiers seulement) ; aucune position GPS dans les souvenirs (sauf
+   `--garder-gps`).
+9. **Le disque est identifié avant chaque geste** (numéro de série à la lettre attendue) ; sinon « en attente »
+   ou refus (`annuler`).
 
 ## 3. Les endroits délicats (à attaquer en priorité)
 
@@ -85,8 +88,12 @@ python -m pytest -q tests                      # ~550 tests, ~7 min ; exiftool r
 - Les tests fabriquent leurs propres photos dans un dossier temporaire ; ils ne lisent jamais les vraies.
 - Des variables d'environnement simulent les disques : `TRIPHOTOS_VOLUMES` (dossier → numéro de série),
   `TRIPHOTOS_DISQUES` (dossier → disque physique), `TRIPHOTOS_BOOT` (numéro de démarrage),
-  `TRIPHOTOS_MACHINE_ID` (identité du PC). Elles ne servent qu'aux tests.
-- `tests\test_telephone.py` simule un téléphone et ne tourne que sous Linux/macOS.
+  `TRIPHOTOS_MACHINE_ID` (identité du PC). Elles ne sont lues qu'avec `TRIPHOTOS_MODE_TEST=1` (posé par
+  `tests\conftest.py`) ; en mode test, l'outil ne voit QUE le matériel simulé (ni registre, ni vrais
+  disques), si bien que la suite donne le même résultat sous Windows et sous Linux. Hors mode test, elles
+  sont ignorées avec un avertissement (`socle.simulation`, `socle.windows_reel`).
+- `tests\test_telephone.py` simule un téléphone et ne tourne que sous Linux/macOS ; les tests qui fabriquent
+  des vidéos demandent ffmpeg (ignorés sans lui ; l'outil n'en a pas besoin).
 - Les familles de tests : N (nominal), A (alternatif), E (erreur), R/X/L (constats des relectures
   hostiles précédentes, gardés comme tests de non-régression).
 
@@ -96,7 +103,8 @@ python -m pytest -q tests                      # ~550 tests, ~7 min ; exiftool r
 ou `-Photos`, scan, plan, photothèque d'essai, contrôle, sauvegarde sur le disque externe), **redémarrage**, `essai_2.ps1` (preuve, écarter, remettre, comparaison des
 empreintes), `essai_3.ps1` (écarter puis **supprimer** les copies ; délai ramené à 0 pour la base d'essai
 seulement), `essai_nettoyer.ps1`. Les trois essais ont réussi le 3 novembre 2026 sur un PC Windows 11
-(C: + disque USB), avant que les scripts ne prennent l'option `-Disque` : à refaire avec la version actuelle.
+(C: + disque USB), avant que les scripts ne prennent l'option `-Disque` et ne marquent la base d'essai
+(`MarquerEssai`, seule base où le délai d'essai agit) : à refaire avec la version actuelle.
 
 ## 6. Déjà vu par les relectures précédentes (ne pas s'y arrêter, sauf régression)
 
@@ -106,6 +114,20 @@ au lieu du compteur de démarrages, démarrage rapide), compagnons partagés et 
 lettre changée entre écarter et remettre, copie de la photothèque qui était un **lien** vers la quarantaine,
 fichier modifié entre relecture et suppression, `index.csv` forgé (`adopter`), ancienne copie de la base de
 référence, sauvegarde retrouvée sous une autre lettre, mauvais disque sous la bonne lettre.
+
+Relecture Claude Code de novembre 2026 (sur un clone, sous Windows), corrigée et couverte par les tests
+`V*` : `annuler` avec la photothèque débranchée (refus, contenus confiés testés avant l'existence),
+`annuler --oui` sur une copie réelle (confirmation toujours tapée), jonctions suivies par la sauvegarde,
+délai d'essai reconnu au chemin (base marquée `essai=1`), variables de test lues en production (mode test),
+lecture seule perdue sur une purge refusée, `os.replace` dans souvenirs et téléphone, GPS des souvenirs,
+noms de fichiers dans `rapport`, verdict du manifeste (la base n'est volontairement pas transférée : le
+verdict le dit), connexions SQLite jamais refermées (`socle.connecter` / `@ferme_bases`), et une suite de
+tests rendue portable sous Windows (Ctrl+C simulé sans `os.kill`, coupure de purge injectée dans
+`supprimer_verrouille`, encodage UTF-8, règles d'exemple au lieu de `regles.toml`). Relecture des
+corrections elles-mêmes : disque REvérifié après la confirmation d'`annuler`, marqueur exigé pour une copie
+réelle, racine dans une sauvegarde refusée, GPS retiré de TOUT le tirage des souvenirs (copies telles quelles
+et vidéos comprises, relues par exiftool), jonctions reconnues à leur étiquette (pas les fichiers WOF ou
+OneDrive), `TRIPHOTOS_MODE_TEST` oublié annoncé, placement sans liens durs (FAT sous Linux/macOS).
 
 ## 7. Limites connues (choix assumés)
 

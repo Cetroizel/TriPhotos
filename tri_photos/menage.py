@@ -23,6 +23,7 @@ import argparse
 from collections import Counter, defaultdict
 from datetime import datetime
 
+from . import socle as _S_
 from . import chemins as P
 from . import socle as S
 from . import volumes as V
@@ -128,7 +129,7 @@ class Ref:
         if not os.path.isfile(path):
             sys.exit(f"Base de référence introuvable : {path} (disque débranché ?). Rien n'a été fait.")
         try:
-            self.db = sq.connect(pathlib.Path(path).as_uri() + "?mode=ro", uri=True, timeout=30)
+            self.db = _S_.connecter(pathlib.Path(path).as_uri() + "?mode=ro", uri=True, timeout=30)
             self.db.row_factory = sq.Row
             meta = dict(self.db.execute("SELECT cle, valeur FROM meta").fetchall())
         except sq.Error as e:
@@ -754,34 +755,40 @@ def supprimer_verrouille(q, sha):
     k32.SetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
     k32.SetFileAttributesW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
     k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    attrs, fait = 0, False
     try:
         attrs = os.stat(lp).st_file_attributes
         if attrs & 0x1:                                  # lecture seule : sinon la suppression est refusée
             k32.SetFileAttributesW(lp, attrs & ~0x1 or 0x80)
     except OSError:
         pass
-    DELETE, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING = 0x00010000, 0x80000000, 0x1, 3
-    FLAGS = 0x00200000 | 0x08000000                     # FILE_FLAG_OPEN_REPARSE_POINT | SEQUENTIAL_SCAN
-    h = k32.CreateFileW(lp, DELETE | GENERIC_READ, FILE_SHARE_READ, None, OPEN_EXISTING, FLAGS, None)
-    if h is None or h == wintypes.HANDLE(-1).value:
-        raise OSError(ctypes.get_last_error(), "fichier ouvert ailleurs ou inaccessible")
     try:
-        hsh = hashlib.sha256()
-        buf = ctypes.create_string_buffer(1 << 20)
-        got = wintypes.DWORD()
-        while True:
-            if not k32.ReadFile(h, buf, len(buf), ctypes.byref(got), None):
-                raise OSError(ctypes.get_last_error(), "lecture impossible")
-            if not got.value:
-                break
-            hsh.update(buf.raw[:got.value])
-        if hsh.hexdigest() != sha:
-            raise OSError("contenu différent à la dernière relecture")
-        flag = ctypes.c_ubyte(1)                         # FILE_DISPOSITION_INFO { BOOLEAN DeleteFile }
-        if not k32.SetFileInformationByHandle(h, 4, ctypes.byref(flag), 1):
-            raise OSError(ctypes.get_last_error(), "suppression refusée")
+        DELETE, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING = 0x00010000, 0x80000000, 0x1, 3
+        FLAGS = 0x00200000 | 0x08000000                 # FILE_FLAG_OPEN_REPARSE_POINT | SEQUENTIAL_SCAN
+        h = k32.CreateFileW(lp, DELETE | GENERIC_READ, FILE_SHARE_READ, None, OPEN_EXISTING, FLAGS, None)
+        if h is None or h == wintypes.HANDLE(-1).value:
+            raise OSError(ctypes.get_last_error(), "fichier ouvert ailleurs ou inaccessible")
+        try:
+            hsh = hashlib.sha256()
+            buf = ctypes.create_string_buffer(1 << 20)
+            got = wintypes.DWORD()
+            while True:
+                if not k32.ReadFile(h, buf, len(buf), ctypes.byref(got), None):
+                    raise OSError(ctypes.get_last_error(), "lecture impossible")
+                if not got.value:
+                    break
+                hsh.update(buf.raw[:got.value])
+            if hsh.hexdigest() != sha:
+                raise OSError("contenu différent à la dernière relecture")
+            flag = ctypes.c_ubyte(1)                     # FILE_DISPOSITION_INFO { BOOLEAN DeleteFile }
+            if not k32.SetFileInformationByHandle(h, 4, ctypes.byref(flag), 1):
+                raise OSError(ctypes.get_last_error(), "suppression refusée")
+            fait = True
+        finally:
+            k32.CloseHandle(h)
     finally:
-        k32.CloseHandle(h)
+        if attrs & 0x1 and not fait:                     # refusée : la copie à l'écart retrouve sa lecture seule
+            k32.SetFileAttributesW(lp, attrs)
 
 
 def _lex(p):
@@ -1357,7 +1364,7 @@ def cmd_etat(args, db, out=print):
             + (f", purgé le {lot['purge_le']}" if lot["purge_le"] else "") + ")")
         if lot["etat"] in ("ECARTE", "PURGE_PARTIEL") and lot["ecarte_le"] and not lot["adopte"]:
             from datetime import timedelta
-            quand = datetime.fromisoformat(lot["ecarte_le"]) + timedelta(days=_delai(args))
+            quand = datetime.fromisoformat(lot["ecarte_le"]) + timedelta(days=_delai(args, db))
             out(f"  suppression définitive possible à partir du {quand:%d/%m/%Y %H:%M}"
                 + (" (c'est le cas)" if maintenant() >= quand else "") + f" : « menage purger --lot {lot['id']}{OPT} »")
         out("  photos/vidéos : " + ", ".join(f"{k} {v}" for k, v in sorted(n.items())))
@@ -1396,10 +1403,19 @@ def cmd_etat(args, db, out=print):
 
 # ----------------------------------------------------------------------------- phase 4 : suppression définitive
 
-def _delai(args):
-    """Délai de réflexion en jours. La variable d'essai n'agit JAMAIS sur la base normale."""
+def _delai(args, db):
+    """Délai de réflexion en jours. La variable d'essai n'agit QUE sur une base marquée « essai » par le script
+    d'essai (meta essai=1), et jamais sur la base normale, même atteinte par un autre chemin."""
     essai = os.environ.get("TRIPHOTOS_ESSAI_DELAI_JOURS")
-    if essai is not None and os.path.normcase(os.path.abspath(args.db)) != os.path.normcase(P.DB):
+    if essai is None:
+        return DELAI_JOURS
+    marquee = (db.execute("SELECT valeur FROM meta WHERE cle='essai'").fetchone() or [""])[0] == "1"
+    try:
+        normale = os.path.exists(P.DB) and os.path.samefile(args.db, P.DB)
+    except OSError:
+        normale = True                                   # dans le doute : la base normale
+    normale = normale or os.path.normcase(os.path.abspath(args.db)) == os.path.normcase(os.path.abspath(P.DB))
+    if marquee and not normale:
         try:
             return max(0.0, float(essai))
         except ValueError:
@@ -1436,7 +1452,7 @@ def cmd_purger(args, db, out=print, inp=None):
     except (TypeError, ValueError):
         sys.exit("Date d'écartement inconnue : rien n'a été supprimé.")
     from datetime import timedelta
-    delai = _delai(args)
+    delai = _delai(args, db)
     if delai != DELAI_JOURS:
         out(f"(base d'essai : délai de réflexion ramené à {delai:g} jour(s))")
     if maintenant() < quand + timedelta(days=delai):
@@ -1798,6 +1814,7 @@ def _adopter(args, db, out):
         "pour un lot repris).")
 
 
+@_S_.ferme_bases
 def main(argv=None):
     from . import inventaire as I
     if hasattr(sys.stdout, "reconfigure"):

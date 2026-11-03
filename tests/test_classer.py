@@ -19,16 +19,28 @@ TRIER = os.path.join(BASE, "trier.py")
 sys.path.insert(0, BASE)
 from tri_photos import classer as C  # noqa: E402
 
+
+def annuler_reel(argv, rep="ANNULER"):
+    """annuler d'une copie RÉELLE : --oui ne suffit plus, la confirmation est tapée (simulée ici)."""
+    from unittest import mock
+    with mock.patch("builtins.input", lambda *a: rep):
+        return C.main_args(argv)
+
 pytestmark = pytest.mark.skipif(shutil.which("exiftool") is None, reason="exiftool absent")
 
 
 def jpeg(path, color=(120, 80, 40), mtime=None, **exif):
     from PIL import Image
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    Image.new("RGB", (32, 24), color).save(path, "JPEG")
-    if exif:
+    if exif:                                  # nom ASCII pour exiftool (Windows), puis déplacé
+        import tempfile
+        tmp = os.path.join(tempfile.mkdtemp(), "x.jpg")
+        Image.new("RGB", (32, 24), color).save(tmp, "JPEG")
         subprocess.run(["exiftool", "-q", "-overwrite_original", *[f"-{k}={v}" for k, v in exif.items()],
-                        str(path)], check=True)
+                        tmp], check=True)
+        shutil.move(tmp, str(path))
+    else:
+        Image.new("RGB", (32, 24), color).save(path, "JPEG")
     if mtime:
         os.utime(path, (mtime, mtime))
     return str(path)
@@ -45,8 +57,6 @@ def png(path, color=(1, 2, 3, 255), mtime=None):
 
 def rules(tmp_path, racine="A_DEFINIR", extra=""):
     p = tmp_path / "regles.toml"
-    src = open(os.path.join(BASE, "regles.toml"), encoding="utf-8").read() if os.path.exists(
-        os.path.join(BASE, "regles.toml")) else ""
     p.write_text(f"""
 [destination]
 racine = '{racine}'
@@ -80,7 +90,7 @@ meme_image_metadonnees_differentes = 'plus_recente'
 def scan(tmp_path, *roots):
     db = str(tmp_path / "i.db")
     r = subprocess.run([sys.executable, TRIER, "scan", *map(str, roots), "--db", db],
-                       capture_output=True, text=True)
+                       capture_output=True, encoding="utf-8", errors="replace")
     assert r.returncode == 0, r.stderr
     return db
 
@@ -88,8 +98,11 @@ def scan(tmp_path, *roots):
 def plan(tmp_path, db, regles, capsys=None):
     C.main_args(["plan", "--db", db, "--regles", regles, "--csv", str(tmp_path / "plan.csv")])
     c = sqlite3.connect(db)
-    c.row_factory = sqlite3.Row
-    return {os.path.basename(r["src"]): r for r in c.execute("SELECT * FROM plan")}
+    try:                                      # refermée : sous Windows, une base ouverte bloque son dossier
+        c.row_factory = sqlite3.Row
+        return {os.path.basename(r["src"]): r for r in c.execute("SELECT * FROM plan")}
+    finally:
+        c.close()
 
 
 def rel(row):
@@ -458,7 +471,7 @@ def test_D1_deplacer_puis_tout_reste_coherent(tmp_path, capsys):
                  "--nouveau", str(tmp_path / "new/Perso/TriPhotos"), "--db", db])
     assert "2 fichiers, 1 copies" in capsys.readouterr().out
     r = subprocess.run([sys.executable, TRIER, "scan",
-                        str(tmp_path / "new/Perso/TriPhotos/Pixel"), "--db", db], capture_output=True, text=True)
+                        str(tmp_path / "new/Perso/TriPhotos/Pixel"), "--db", db], capture_output=True, encoding="utf-8", errors="replace")
     assert "0 nouveaux/modifiés, 2 inchangés" in r.stdout, r.stdout
     ps = plan(tmp_path, db, rules(tmp_path, racine=str(tmp_path / "new/Perso/Phototheque")))
     assert len(ps) == 2 and all(p["action"] == "copier" for p in ps.values())
@@ -543,7 +556,7 @@ def test_P4_annuler_ne_supprime_que_nos_fichiers(tmp_path):
     perso.write_text("à moi")
     modif = lib / "Photos" / "2019" / "2019-06" / "2019-06-15_140000_IMG_A.jpg"
     modif.write_bytes(modif.read_bytes() + b"retouche")        # modifié par l'utilisateur après coup
-    C.main_args(["annuler", "--db", db, "--session", "1", "--oui"])
+    annuler_reel(["annuler", "--db", db, "--session", "1", "--oui"])
     left = files_in(lib)
     assert left == sorted([os.path.relpath(perso, lib), os.path.relpath(modif, lib)])
     assert os.path.exists(tmp_path / "src/DCIM/IMG_B.jpg")      # sources intactes
@@ -673,7 +686,7 @@ def test_AN1_essai_puis_reel_puis_annuler_essai(tmp_path):
     essai = tmp_path / "essai"
     app(db, "--echantillon", "1", "--racine", str(essai))
     app(db)
-    C.main_args(["annuler", "--db", db, "--session", "1", "--oui"])
+    annuler_reel(["annuler", "--db", db, "--session", "1", "--oui"])
     assert not essai.exists() or files_in(essai) == []
     assert len(files_in(lib)) == 5
 
@@ -696,9 +709,9 @@ def test_AA3_annuler_ne_casse_pas_une_session_qui_en_depend(tmp_path):
     db, lib = _setup_lib(tmp_path)
     app(db)                                 # session 1 : copie tout
     app(db)                                 # session 2 : tout « déjà présent »
-    C.main_args(["annuler", "--db", db, "--session", "1", "--oui"])
+    annuler_reel(["annuler", "--db", db, "--session", "1", "--oui"])
     assert len(files_in(lib)) == 5          # la session 2 compte dessus : rien supprimé
-    C.main_args(["annuler", "--db", db, "--session", "2", "--oui"])
+    annuler_reel(["annuler", "--db", db, "--session", "2", "--oui"])
     assert files_in(lib) == []              # propriété transmise : la 2 peut tout défaire
 
 
@@ -718,7 +731,7 @@ def test_AA4_reprise_meme_session_et_annulation_complete(tmp_path, monkeypatch, 
     capsys.readouterr()
     app(db)
     assert "Reprise de la session 1" in capsys.readouterr().out
-    C.main_args(["annuler", "--db", db, "--session", "1", "--oui"])
+    annuler_reel(["annuler", "--db", db, "--session", "1", "--oui"])
     assert files_in(lib) == []
 
 
@@ -758,7 +771,7 @@ def test_AA8_sans_empreinte_verification_par_contenu(tmp_path, capsys):
     lib = tmp_path / "lib"
     db = str(tmp_path / "i.db")
     r = subprocess.run([sys.executable, TRIER, "scan", str(tmp_path / "src"),
-                        "--db", db, "--no-hash"], capture_output=True, text=True)
+                        "--db", db, "--no-hash"], capture_output=True, encoding="utf-8", errors="replace")
     assert r.returncode == 0
     ps = plan(tmp_path, db, rules(tmp_path, racine=str(lib)))
     dest = ps["a.jpg"]["dest"]
@@ -820,7 +833,7 @@ def test_AE4_fichier_lecture_seule_annulable(tmp_path):
     app(db)
     for f in files_in(lib):
         os.chmod(lib / f, 0o444)
-    C.main_args(["annuler", "--db", db, "--session", "1", "--oui"])
+    annuler_reel(["annuler", "--db", db, "--session", "1", "--oui"])
     assert files_in(lib) == []
 
 
@@ -829,10 +842,10 @@ def test_AE5_suppression_qui_echoue_session_reste_annulable(tmp_path, monkeypatc
     app(db)
     real = os.remove
     monkeypatch.setattr(C.os, "remove", lambda p: (_ for _ in ()).throw(PermissionError(13, "verrou")))
-    C.main_args(["annuler", "--db", db, "--session", "1", "--oui"])
+    annuler_reel(["annuler", "--db", db, "--session", "1", "--oui"])
     assert len(files_in(lib)) == 5
     monkeypatch.setattr(C.os, "remove", real)
-    C.main_args(["annuler", "--db", db, "--session", "1", "--oui"])            # retentable
+    annuler_reel(["annuler", "--db", db, "--session", "1", "--oui"])            # retentable
     assert files_in(lib) == []
 
 

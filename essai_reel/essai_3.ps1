@@ -16,6 +16,7 @@ $lot = Sql "SELECT id FROM menage_lots WHERE etat='PREPARE' ORDER BY id DESC LIM
 if (-not $lot -or $lot -eq 'ERREUR') { throw "Aucun lot préparé : colle-moi la sortie ci-dessus." }
 Etape "17. Écarter le lot $lot (tape ECARTER $lot)"; Py menage ecarter --lot $lot --db $Db
 Etape "18. SUPPRIMER DÉFINITIVEMENT le lot $lot (tape PURGER $lot)"
+MarquerEssai
 $env:TRIPHOTOS_ESSAI_DELAI_JOURS = '0'
 try { Py menage purger --lot $lot --db $Db } finally { Remove-Item Env:TRIPHOTOS_ESSAI_DELAI_JOURS -ErrorAction SilentlyContinue }
 Write-Host "  attendu : 31 supprimés ; le .xmp GARDÉ à l'écart (son archive n'est pas encore dans une sauvegarde prouvée)." -ForegroundColor Yellow

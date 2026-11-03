@@ -38,6 +38,7 @@ import platform
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
+from . import socle as _S_
 from . import chemins as P
 from . import volumes as V
 from . import socle as S
@@ -438,7 +439,7 @@ def other_machine(path):
     if not os.path.isfile(path):
         return None
     try:
-        db = sqlite3.connect(pathlib.Path(os.path.abspath(path)).as_uri() + "?mode=ro", uri=True, timeout=30)
+        db = _S_.connecter(pathlib.Path(os.path.abspath(path)).as_uri() + "?mode=ro", uri=True, timeout=30)
         meta = dict(db.execute("SELECT cle, valeur FROM meta WHERE cle IN ('ordinateur','ordinateur_id')"))
         db.close()
     except sqlite3.Error:
@@ -452,7 +453,7 @@ def cmd_rattacher(args):
     """Réinstallation de Windows sur le MÊME ordinateur : rattache la base à la nouvelle identité."""
     if not os.path.isfile(args.db):
         sys.exit(f"Base introuvable : {args.db}")
-    db = sqlite3.connect(args.db, timeout=300)
+    db = _S_.connecter(args.db, timeout=300)
     S.schema(db)
     meta = dict(db.execute("SELECT cle, valeur FROM meta"))
     print(f"Base créée sur « {meta.get('ordinateur', '?')} » ; ici : « {this_machine()} ».")
@@ -484,7 +485,7 @@ def open_db(path, create=True):
     if create and not exists:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         print(f"Nouvelle base créée : {os.path.abspath(path)}")
-    db = sqlite3.connect(path, timeout=300)     # attend (5 min max) qu'un autre script ait fini d'écrire
+    db = _S_.connecter(path, timeout=300)     # attend (5 min max) qu'un autre script ait fini d'écrire
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
     db.execute("PRAGMA journal_mode=WAL")
@@ -973,6 +974,13 @@ def _phone_summary(phone, pc_rows):
               f" {only} seulement sur le téléphone" + (f", {no_sha} sans empreinte" if no_sha else ""))
 
 
+def _montre(path, args):
+    """Chemin d'un fichier à l'écran : son DOSSIER seulement, sauf --exemples (aucun nom de photo affiché)."""
+    if getattr(args, "exemples", False):
+        return path
+    return os.path.join(os.path.dirname(path), "…")
+
+
 def cmd_rapport(args):
     db = open_db(args.db, create=False)
     if not db.execute("SELECT 1 FROM runs WHERE finished IS NOT NULL LIMIT 1").fetchone():
@@ -986,6 +994,8 @@ def cmd_rapport(args):
     roots = sorted({r["root"] for r in rows})
     print(f"=== Inventaire : {len(rows)} fichiers, {human(sum(r['size'] for r in rows))}"
           + (f" — {len(gone)} fichiers vus avant mais disparus" if gone else ""))
+    if not args.exemples:
+        print("    (noms de fichiers masqués, dossiers seulement : --exemples pour les voir)")
     for root in roots:
         rr = [r for r in rows if r["root"] == root]
         print(f"    {root}  : {len(rr)} fichiers, {human(sum(r['size'] for r in rr))}")
@@ -1018,7 +1028,7 @@ def cmd_rapport(args):
     print(f"\n--- Médias déguisés (extension absente ou trompeuse) : {len(disguised)} ---")
     for why, n in Counter(w for _, w in disguised).most_common(args.top):
         ex = next(r for r, w in disguised if w == why)
-        print(f"  {n:6d}  {why:40s} ex. {ex['path']}")
+        print(f"  {n:6d}  {why:40s} ex. {_montre(ex['path'], args)}")
 
     located = defaultdict(list)
     for r in media:
@@ -1042,7 +1052,7 @@ def cmd_rapport(args):
     for g in sorted(dups, key=lambda g: -g[0]["size"] * len(g))[:args.top]:
         print(f"  {len(g)}× {human(g[0]['size'])}")
         for r in g[:4]:
-            print(f"     {r['path']}")
+            print(f"     {_montre(r['path'], args)}")
     no_hash = sum(1 for r in media if not r["sha256"])
     if no_hash:
         print(f"  ({no_hash} médias sans empreinte : --no-hash, scan interrompu ou erreurs de lecture)")
@@ -1059,7 +1069,7 @@ def cmd_rapport(args):
     for shas in meta_dups[:args.top]:
         for sha in shas:
             g = groups[sha]
-            print(f"     {g[0]['path']}" + (f"  (+{len(g) - 1} copies exactes)" if len(g) > 1 else ""))
+            print(f"     {_montre(g[0]['path'], args)}" + (f"  (+{len(g) - 1} copies exactes)" if len(g) > 1 else ""))
         print()
 
     print("--- Meilleure source de date (contenus uniques) ---")
@@ -1083,7 +1093,7 @@ def cmd_rapport(args):
         print("  Dates à vérifier :")
         for k, n in alerts.most_common():
             p, a = examples[k]
-            print(f"    {n:6d}  {a if k == 'EXIF' else k}\n            ex. {p}")
+            print(f"    {n:6d}  {a if k == 'EXIF' else k}\n            ex. {_montre(p, args)}")
 
     print(f"\n--- Dossiers suspects (probablement pas des souvenirs) — top {args.top} ---")
     by_dir = defaultdict(list)
@@ -1163,6 +1173,7 @@ def cmd_deplacer(args):
 
 # ----------------------------------------------------------------------------- main
 
+@_S_.ferme_bases
 def main_args(argv):
     ap = argparse.ArgumentParser(prog="trier.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1186,12 +1197,14 @@ def main_args(argv):
     r = sub.add_parser("rapport", help="Synthèse de la base")
     r.add_argument("--db", default=P.DB)
     r.add_argument("--top", type=int, default=15)
+    r.add_argument("--exemples", action="store_true", help="afficher les noms de fichiers (sinon : leur dossier)")
     r.set_defaults(func=cmd_rapport)
     args = ap.parse_args(argv)
     with S.Verrou(args.db):                         # une seule commande écrit dans la base à la fois
         args.func(args)
 
 
+@_S_.ferme_bases
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")   # console Windows

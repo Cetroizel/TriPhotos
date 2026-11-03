@@ -34,10 +34,15 @@ POSIX = pytest.mark.skipif(os.name == "nt", reason="spécifique POSIX")
 def jpeg(path, color=(120, 80, 40), size=(64, 48), **exif):
     from PIL import Image
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    Image.new("RGB", size, color).save(path, "JPEG")
-    if exif:
+    if exif:                                  # écrit sous un nom ASCII puis déplacé : exiftool sous Windows lit
+        import tempfile                       # mal un nom accentué en argument (le produit, lui, passe par -@)
+        tmp = os.path.join(tempfile.mkdtemp(), "x.jpg")
+        Image.new("RGB", size, color).save(tmp, "JPEG")
         args = [f"-{k}={v}" for k, v in exif.items()]
-        subprocess.run(["exiftool", "-q", "-overwrite_original", *args, path], check=True)
+        subprocess.run(["exiftool", "-q", "-overwrite_original", *args, tmp], check=True)
+        shutil.move(tmp, str(path))
+    else:
+        Image.new("RGB", size, color).save(path, "JPEG")
     return path
 
 
@@ -71,13 +76,13 @@ def raw_bytes(path, data):
 
 def scan(roots, db, *extra):
     r = subprocess.run([sys.executable, TRIER, "scan", *map(str, roots),
-                        "--db", str(db), *extra], capture_output=True, text=True, timeout=300)
+                        "--db", str(db), *extra], capture_output=True, encoding="utf-8", errors="replace", timeout=300)
     return r
 
 
 def rapport(db, *extra):
     return subprocess.run([sys.executable, TRIER, "rapport", "--db", str(db),
-                           *extra], capture_output=True, text=True, timeout=120)
+                           *extra], capture_output=True, encoding="utf-8", errors="replace", timeout=120)
 
 
 def rows(db):
@@ -455,7 +460,7 @@ def test_E8_exiftool_absent_echoue_avant_le_parcours(tmp_path):
     jpeg(tmp_path / "src/a.jpg")
     env = dict(os.environ, PATH=os.path.dirname(sys.executable))
     r = subprocess.run([sys.executable, TRIER, "scan", str(tmp_path / "src"),
-                        "--db", str(tmp_path / "i.db")], capture_output=True, text=True, env=env)
+                        "--db", str(tmp_path / "i.db")], capture_output=True, encoding="utf-8", errors="replace", env=env)
     assert r.returncode != 0 and "exiftool" in (r.stdout + r.stderr)
     assert "1/3" not in r.stdout                           # n'a pas commencé à travailler pour rien
 
@@ -525,7 +530,7 @@ def test_E13_nom_commencant_par_tiret(tmp_path):
 
 def test_E14_racine_lecteur_windows():
     assert I.normalize_root("D:", nt=True) == "D:\\"
-    assert I.normalize_root("d:", nt=True) == "d:\\"
+    assert I.normalize_root("d:", nt=True).lower() == "d:\\"          # Windows rend « D:\\ » si D: existe
     assert I.normalize_root("D:\\Photos\\", nt=True).rstrip("\\") .endswith("Photos")
 
 
@@ -759,3 +764,18 @@ def test_P2_exclusion(tmp_path):
 
 def test_P3_duree():
     assert I._duree(42) == "42 s" and I._duree(125) == "2 min 05" and I._duree(3725) == "1 h 02"
+
+
+# ============================================================================= V : relecture Claude Code (nov. 2026)
+
+def test_V1_rapport_sans_nom_de_photo_sauf_exemples(tmp_path):
+    """Constat 7 : « rapport » n'affiche les noms de fichiers qu'avec --exemples (dossiers sinon)."""
+    import shutil
+    jpeg(tmp_path / "src" / "Vacances" / "Nom_Prive.jpg", DateTimeOriginal="2020:01:01 10:00:00")
+    shutil.copy(tmp_path / "src" / "Vacances" / "Nom_Prive.jpg", tmp_path / "src" / "copie.jpg")
+    assert scan([tmp_path / "src"], tmp_path / "i.db").returncode == 0
+    r = rapport(tmp_path / "i.db")
+    assert r.returncode == 0, r.stderr
+    assert "Nom_Prive" not in r.stdout and "copie.jpg" not in r.stdout
+    assert "Vacances" in r.stdout and "--exemples" in r.stdout              # le dossier, lui, est montré
+    assert "Nom_Prive.jpg" in rapport(tmp_path / "i.db", "--exemples").stdout

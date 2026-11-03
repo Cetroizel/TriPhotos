@@ -9,8 +9,10 @@ téléphone : quelques Go au lieu de toute la photothèque, renouvelés à chaqu
     années précédentes ; seulement les photos à date précise) ;
   - le reste : au hasard, ÉQUILIBRÉ PAR ANNÉE, en privilégiant ce qui n'a jamais été tiré, et sans
     reprendre ce qui était dans le tirage précédent ;
-  - photos ALLÉGÉES (taille écran ; date, appareil, GPS, profil couleur et orientation conservés) ;
+  - photos ALLÉGÉES (taille écran ; date, appareil, profil couleur et orientation conservés) ;
     vidéos copiées telles quelles (au plus 30 % du budget, et pas les trop grosses) ;
+  - AUCUNE POSITION GPS dans le tirage (photos et vidéos, relues), sauf --garder-gps : ces fichiers
+    repartent souvent du téléphone. Un fichier dont on ne peut pas retirer la position n'est pas tiré ;
   - captures d'écran et images diverses exclues.
 
 Le dossier de sortie ne contient QUE des médias : copie tout son contenu sur le téléphone.
@@ -32,6 +34,7 @@ import shutil
 import argparse
 from collections import Counter, defaultdict, deque
 from datetime import datetime, date
+from . import socle as _S_
 
 PHOTO_EXT = {".jpg", ".jpeg", ".jpe", ".jfif", ".heic", ".heif", ".png", ".webp", ".tif", ".tiff"}
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".3gp", ".mkv", ".avi", ".mts", ".m2ts", ".webm"}
@@ -164,9 +167,38 @@ def order(items, history, last, today, video_max, rng):
 
 # ----------------------------------------------------------------------------- écriture
 
-def make_light(src, dst, cote, qualite):
-    """Photo allégée : plus grand côté <= cote ; EXIF (date, appareil, GPS…) et profil couleur
-    conservés ; orientation appliquée. False si l'image ne peut pas être lue (on copiera l'original)."""
+class GPSNonRetirable(Exception):
+    """La copie ne peut pas être relue sans position : elle n'est pas tirée."""
+
+
+_GPS_LUS = ["-GPSLatitude", "-GPSLongitude", "-GPSCoordinates", "-GPSPosition", "-LocationInformation"]
+
+
+def retirer_gps(path):
+    """Retire la position GPS de NOTRE copie (dossier du tirage, jamais la photothèque), puis la relit : True
+    seulement si exiftool la lit sans erreur et n'y trouve plus aucune position. Arguments passés par -@
+    (fichier d'arguments en UTF-8) : un nom accentué ne passe pas en ligne de commande sous Windows."""
+    import subprocess
+    exe = shutil.which("exiftool")
+    if not exe:
+        return False
+
+    def ex(args):
+        return subprocess.run([exe, "-@", "-"], input="\n".join(["-charset", "filename=utf8", *args, path]) + "\n",
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+    try:
+        ex(["-q", "-q", "-overwrite_original", "-gps:all=", "-xmp:gps*=", "-GPSCoordinates=",
+            "-LocationInformation="])
+        lu = ex(["-n", "-s3", *_GPS_LUS])
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return lu.returncode == 0 and not lu.stdout.strip()
+
+
+def make_light(src, dst, cote, qualite, garder_gps=False):
+    """Photo allégée : plus grand côté <= cote ; EXIF (date, appareil…) et profil couleur conservés, position
+    GPS retirée (sauf garder_gps) ; orientation appliquée. False si l'image ne peut pas être lue (on copiera
+    l'original)."""
     try:
         from PIL import Image, ImageOps
         Image.MAX_IMAGE_PIXELS = None                              # photothèque de confiance (panoramas)
@@ -191,6 +223,8 @@ def make_light(src, dst, cote, qualite):
             im = ImageOps.exif_transpose(im) or im
             if exif:
                 exif[0x0112] = 1                                   # orientation déjà appliquée
+                if not garder_gps and 0x8825 in exif:
+                    del exif[0x8825]                               # bloc GPS : la position de la maison, de l'école…
             im = im.convert("RGB")
             kw = {"quality": qualite, "exif": exif.tobytes() if exif else b""}
             if icc:
@@ -301,7 +335,7 @@ def run(args):
         if it["kind"] == "photo" and not args.originaux:
             name = unique(os.path.splitext(base)[0] + ".jpg")
             dst = os.path.join(staging, name)
-            if make_light(src, dst, args.cote, args.qualite):
+            if make_light(src, dst, args.cote, args.qualite, args.garder_gps):
                 set_time(dst, it["dt"])
                 return name, os.path.getsize(dst), "photos allégées"
             kind = "photos copiées telles quelles (format non lisible)"
@@ -311,6 +345,8 @@ def run(args):
         dst = os.path.join(staging, name)
         try:
             shutil.copy2(src, dst)
+            if not args.garder_gps and not retirer_gps(dst):      # copie telle quelle : position retirée, relue
+                raise GPSNonRetirable()
         except BaseException:
             try:
                 os.remove(dst)
@@ -332,6 +368,10 @@ def run(args):
                 continue
             try:
                 name, size, kind = produce(it)
+            except GPSNonRetirable:
+                stats["non tirés : position GPS impossible à retirer (fichier illisible, ou exiftool absent ; --garder-gps pour les prendre)"] += 1
+                taken.add(it["rel"])
+                continue
             except OSError as e:
                 stats[f"erreur : {type(e).__name__}"] += 1
                 continue
@@ -381,10 +421,15 @@ def run(args):
     for r in new_recs:
         stem, ext = os.path.splitext(r["nom"])
         target, k = os.path.join(out, r["nom"]), 1
-        while os.path.exists(target):                              # un fichier qui n'est pas (plus) à nous
+        while True:
+            if not os.path.lexists(target):                        # sinon : un fichier qui n'est pas (plus) à nous
+                try:
+                    _S_.deplacer_sans_ecraser(os.path.join(staging, r["nom"]), target)
+                    break
+                except FileExistsError:                            # apparu entre-temps : nom suivant
+                    pass
             k += 1
             target = os.path.join(out, f"{stem} ({k}){ext}")
-        os.replace(os.path.join(staging, r["nom"]), target)
         placed.append({**r, "nom": os.path.basename(target)})
     shutil.rmtree(staging, ignore_errors=True)
     write_json(os.path.join(etat, MANIFEST), {"tirage": n, "date": datetime.now().isoformat(timespec="seconds"),
@@ -405,10 +450,13 @@ def run(args):
     print("  par année : " + "   ".join(f"{y}: {c}" for y, c in sorted(years.items())))
     print(f"  ancien tirage retiré : {removed} fichiers")
     print(f"  photothèque déjà parcourue : {seen}/{len(items)} ({100 * seen / len(items):.0f} %)")
+    print("  position GPS : " + ("GARDÉE (--garder-gps)" if args.garder_gps else
+                                 "retirée de tout le tirage (photos et vidéos), relue pour en être sûr"))
     print(f"\nDossier prêt : {out}\nCopie son contenu dans le dossier « Souvenirs » du téléphone, "
           "en remplaçant l'ancien.")
 
 
+@_S_.ferme_bases
 def main_args(argv):
     ap = argparse.ArgumentParser(prog="trier.py souvenirs", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--phototheque", required=True, help="racine de la photothèque classée")
@@ -421,6 +469,7 @@ def main_args(argv):
     ap.add_argument("--cote", type=int, default=2048, help="plus grand côté des photos allégées, en px (2048)")
     ap.add_argument("--qualite", type=int, default=85, help="qualité JPEG des photos allégées (85)")
     ap.add_argument("--originaux", action="store_true", help="copier les photos sans les alléger")
+    ap.add_argument("--garder-gps", action="store_true", help="garder la position GPS (retirée par défaut)")
     ap.add_argument("--exclure", action="append", help="dossier de 1er niveau à exclure (répétable) ; "
                     f"par défaut : {', '.join(DEFAULT_EXCLUDE)}")
     ap.add_argument("--graine", type=int, help="pour refaire exactement le même tirage")
@@ -437,6 +486,7 @@ def main_args(argv):
                  "ou sera nettoyé au prochain lancement.")
 
 
+@_S_.ferme_bases
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

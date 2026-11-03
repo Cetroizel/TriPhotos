@@ -36,6 +36,13 @@ function Sql($q) {
     & python -c $code $Db $q
 }
 
+function MarquerEssai {
+    # Marque la base d'ESSAI (et elle seule) : le délai de réflexion d'essai n'agit que sur une base marquée
+    $code = "import sqlite3,sys`nc=sqlite3.connect(sys.argv[1])`nc.execute('INSERT OR REPLACE INTO meta (cle, valeur) VALUES (?,?)',('essai','1'))`nc.commit()`nc.close()"
+    & python -c $code $Db
+    if ($LASTEXITCODE -ne 0) { throw "ARRÊT : impossible de marquer la base d'essai." }
+}
+
 function BaseEssai {
     if (Test-Path -LiteralPath $Db) { return (Sql "SELECT valeur FROM meta WHERE cle='base_id'") }
     return $null

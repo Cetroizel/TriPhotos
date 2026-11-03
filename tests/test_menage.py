@@ -4,7 +4,9 @@ import os
 import sys
 import json
 import shutil
+import signal
 import sqlite3
+import subprocess
 import argparse
 import hashlib
 
@@ -19,7 +21,8 @@ from tri_photos import classer as C           # noqa: E402
 from tri_photos import controle as K          # noqa: E402
 from tri_photos import sauvegarde as B        # noqa: E402
 from tri_photos import menage as M            # noqa: E402
-from test_classer import _setup_lib, app, jpeg, scan, plan, rules   # noqa: E402
+from test_sauvegarde import _lien_dossier   # noqa: E402
+from test_classer import _setup_lib, app, jpeg, scan, plan, rules, annuler_reel    # noqa: E402
 
 
 def sha(p):
@@ -49,6 +52,14 @@ def env(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
     return argparse.Namespace(db=db, lib=str(lib), bk=bk, tmp=tmp_path, src=str(tmp_path / "src"),
                               q=str(tmp_path / S.QUARANTAINE))
+
+
+def _ctrl_c():
+    """Ctrl+C reçu MAINTENANT : le gestionnaire en place est appelé comme le ferait Python. (os.kill(SIGINT)
+    sous Windows tue le processus, pytest compris : le test ne testerait rien sur la plateforme visée.)"""
+    h = signal.getsignal(signal.SIGINT)
+    assert callable(h), "aucun gestionnaire Python de Ctrl+C en place"
+    h(signal.SIGINT, None)
 
 
 def mg(e, capsys, *a):
@@ -314,7 +325,7 @@ def test_A16_annuler_ne_supprime_pas_les_contenus_confies(env, capsys):
     mg(env, capsys, "ecarter", "--lot", "1")
     lib_before = snapshot(env.lib)
     try:
-        C.main_args(["annuler", "--db", env.db, "--session", "1", "--oui"])
+        annuler_reel(["annuler", "--db", env.db, "--session", "1", "--oui"])
     except SystemExit:
         pass
     after = snapshot(env.lib)
@@ -467,7 +478,7 @@ def test_R3_ctrl_c_pendant_un_groupe_le_groupe_va_au_bout(env, capsys, monkeypat
         real(a, b)
         n["i"] += 1
         if n["i"] == 2:                    # 1 = archivage du .xmp ; 2 = la photo ; Ctrl+C avant le .xmp
-            os.kill(os.getpid(), signal.SIGINT)
+            _ctrl_c()
     monkeypatch.setattr(S, "deplacer_sans_ecraser", ctrlc)
     with pytest.raises(SystemExit) as ex:
         mg(env, capsys, "ecarter", "--lot", "1")
@@ -507,7 +518,7 @@ def test_R7_interrompu_au_dernier_fichier_le_lot_se_termine(env, capsys, monkeyp
         real(a, b)
         n["i"] += 1
         if n["i"] == 6:
-            os.kill(os.getpid(), signal.SIGINT)
+            _ctrl_c()
     monkeypatch.setattr(S, "deplacer_sans_ecraser", ctrlc)
     with pytest.raises(SystemExit):
         mg(env, capsys, "ecarter", "--lot", "1")
@@ -703,24 +714,23 @@ def test_P7_compagnon_pas_encore_sauvegarde_reste_a_l_ecart(env, capsys, monkeyp
 
 def test_P8_coupure_pendant_la_purge_rapprochee(env, capsys, monkeypatch):
     _ecarte(env, capsys, monkeypatch)
-    real = os.unlink
+    real = M.supprimer_verrouille                       # la VRAIE voie de suppression (Windows compris)
     n = {"i": 0}
 
-    def crash(p, *a, **k):
-        if S.QUARANTAINE in str(p):
-            n["i"] += 1
-            if n["i"] == 2:
-                real(p)
-                raise SystemExit("coupure après la suppression")
-            if n["i"] == 4:
-                raise SystemExit("coupure avant la suppression")
-        return real(p, *a, **k)
-    monkeypatch.setattr(M.os, "unlink", crash)
+    def crash(p, sha):
+        n["i"] += 1
+        if n["i"] == 2:
+            real(p, sha)
+            raise SystemExit("coupure après la suppression")
+        if n["i"] == 4:
+            raise SystemExit("coupure avant la suppression")
+        return real(p, sha)
+    monkeypatch.setattr(M, "supprimer_verrouille", crash)
     with pytest.raises(SystemExit):
         mg(env, capsys, "purger", "--lot", "1")
     with pytest.raises(SystemExit):
         mg(env, capsys, "purger", "--lot", "1")
-    monkeypatch.setattr(M.os, "unlink", real)
+    monkeypatch.setattr(M, "supprimer_verrouille", real)
     mg(env, capsys, "etat")
     out = mg(env, capsys, "purger", "--lot", "1")
     assert _qfiles(env) == [] and lot_etat(env, 1) == "PURGE"
@@ -908,13 +918,40 @@ def test_X6_adopter_sans_nom_de_photo_dans_les_erreurs(env, capsys):
 def test_X7_delai_d_essai_jamais_sur_la_base_normale(env, capsys, monkeypatch):
     _ecarte(env, capsys, monkeypatch, jours=0)
     monkeypatch.setenv("TRIPHOTOS_ESSAI_DELAI_JOURS", "0")
-    monkeypatch.setattr(M.P, "DB", env.db)                       # comme si c'était la base normale
+    monkeypatch.setattr(M.P, "DB", "/ailleurs/inventaire.db")
+    with pytest.raises(SystemExit) as ex:                       # base NON marquée « essai » : variable sans effet
+        mg(env, capsys, "purger", "--lot", "1")
+    assert "Délai de réflexion" in str(ex.value)
+    c = sqlite3.connect(env.db)
+    c.execute("INSERT INTO meta VALUES ('essai', '1')")
+    c.commit()
+    c.close()
+    monkeypatch.setattr(M.P, "DB", env.db)                       # marquée, mais c'est la base normale
     with pytest.raises(SystemExit) as ex:
         mg(env, capsys, "purger", "--lot", "1")
     assert "Délai de réflexion" in str(ex.value)
-    monkeypatch.setattr(M.P, "DB", "/ailleurs/inventaire.db")     # base d'essai : permis
+    monkeypatch.setattr(M.P, "DB", "/ailleurs/inventaire.db")     # base d'essai marquée : permis
     out = mg(env, capsys, "purger", "--lot", "1")
     assert "base d'essai" in out and "supprimés définitivement      6" in out
+
+
+def test_V6_delai_d_essai_base_normale_par_un_autre_chemin(env, capsys, monkeypatch):
+    """Constat 3 : la base normale atteinte par un lien (jonction, nom court…) reste protégée."""
+    import argparse as ap
+    c = sqlite3.connect(env.db)
+    c.execute("INSERT INTO meta VALUES ('essai', '1')")          # même marquée par erreur
+    c.commit()
+    monkeypatch.setenv("TRIPHOTOS_ESSAI_DELAI_JOURS", "0")
+    monkeypatch.setattr(M.P, "DB", env.db)
+    alias = env.tmp / "alias"
+    try:
+        _lien_dossier(alias, os.path.dirname(env.db))
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("lien impossible ici")
+    autre = str(alias / os.path.basename(env.db))
+    assert os.path.samefile(autre, env.db)
+    assert M._delai(ap.Namespace(db=autre), c) == M.DELAI_JOURS
+    c.close()
 
 
 def test_X8_journal_intention_purge_puis_purge(env, capsys, monkeypatch):
@@ -934,3 +971,198 @@ def test_X9_retour_refuse_si_jonction_au_dessus(env, capsys):
     out = mg(env, capsys, "remettre", "--lot", "1")
     assert os.listdir(env.tmp / "ailleurs") == []
     assert "restent à l'écart" in out
+
+
+# ============================================================================= V : relecture Claude Code (nov. 2026)
+
+def _sessions(db):
+    c = sqlite3.connect(db)
+    try:
+        return c.execute("SELECT id, annulee FROM sessions ORDER BY id").fetchall()
+    finally:
+        c.close()
+
+
+def _journal(db):
+    c = sqlite3.connect(db)
+    try:
+        return c.execute("SELECT status, COUNT(*) FROM journal GROUP BY status ORDER BY status").fetchall()
+    finally:
+        c.close()
+
+
+def test_V1_annuler_photheque_debranchee_refuse(env, capsys):
+    """Constat 1 : disque de la photothèque absent (dossier introuvable) -> refus, base intacte."""
+    mg(env, capsys, "preparer", "--source", env.src)
+    mg(env, capsys, "ecarter", "--lot", "1")
+    j0, lib0 = _journal(env.db), files(env, "lib")
+    off = env.lib + "_debranche"
+    os.rename(env.lib, off)
+    try:
+        with pytest.raises(SystemExit) as ex:
+            annuler_reel(["annuler", "--db", env.db, "--session", "1", "--oui"])
+    finally:
+        os.rename(off, env.lib)
+    assert "REFUSÉE" in str(ex.value) and "Rien n'a été modifié" in str(ex.value)
+    assert _sessions(env.db)[0][1] is None and _journal(env.db) == j0 and files(env, "lib") == lib0
+    B.phototheque(sqlite3.connect(env.db))                    # la base connaît toujours sa photothèque
+
+
+def test_V2_annuler_autre_disque_a_la_meme_lettre_refuse(env, capsys, monkeypatch):
+    """Constat 1, variante : un autre disque (autre numéro) occupe la lettre -> refus avant toute question."""
+    mg(env, capsys, "preparer", "--source", env.src)
+    mg(env, capsys, "ecarter", "--lot", "1")
+    lib0 = files(env, "lib")
+    monkeypatch.setenv("TRIPHOTOS_VOLUMES", json.dumps({str(env.tmp): {"serial": "BBBB", "label": "X"}}))
+
+    def interdit(*a):
+        raise AssertionError("question posée avant d'identifier le disque")
+    monkeypatch.setattr("builtins.input", interdit)
+    with pytest.raises(SystemExit) as ex:
+        C.main_args(["annuler", "--db", env.db, "--session", "1"])
+    assert "REFUSÉE" in str(ex.value)
+    assert _sessions(env.db)[0][1] is None and files(env, "lib") == lib0
+
+
+def test_V3_annuler_contenu_confie_efface_a_la_main(env, capsys):
+    """Constat 1, partie 2 : un contenu confié ABSENT de la photothèque n'est jamais « annulé »."""
+    mg(env, capsys, "preparer", "--source", env.src)
+    mg(env, capsys, "ecarter", "--lot", "1")
+    conf = S.confies(sqlite3.connect(env.db), env.lib)
+    victime = next(os.path.join(dp, f) for dp, _, fs in os.walk(env.lib) for f in fs
+                   if "_TriPhotos" not in dp and C.sha_file(os.path.join(dp, f)) in conf)
+    os.remove(victime)
+    annuler_reel(["annuler", "--db", env.db, "--session", "1", "--oui"])
+    out = capsys.readouterr().out
+    assert "ABSENT de la photothèque : attendu quand même" in out and "menage restaurer" in out
+    assert _sessions(env.db)[0][1] is None                    # la session reste active
+    c = sqlite3.connect(env.db)
+    assert not c.execute("SELECT 1 FROM journal WHERE status='annule' AND sha256 IN (%s)" %
+                         ",".join("?" * len(conf)), list(conf)).fetchone()
+    c.close()
+
+
+def test_V4_annuler_photheque_d_une_autre_base_refuse(env, capsys):
+    """Constat 1 : le bon dossier, mais le marqueur d'une autre base -> refus."""
+    mk = os.path.join(env.lib, S.DOSSIER_OUTIL, S.MARQUEUR_P)
+    txt = open(mk, encoding="utf-8").read()
+    open(mk, "w", encoding="utf-8").write("\n".join("base=AUTRE" if l.startswith("base=") else l
+                                                    for l in txt.splitlines()))
+    with pytest.raises(SystemExit) as ex:
+        annuler_reel(["annuler", "--db", env.db, "--session", "1", "--oui"])
+    assert "autre base" in str(ex.value)
+
+
+def test_V5_oui_ne_suffit_pas_pour_une_copie_reelle(env, capsys, monkeypatch):
+    """Constat 5 : --oui n'évite plus la confirmation tapée d'une copie réelle."""
+    lib0 = files(env, "lib")
+    monkeypatch.setattr("builtins.input", lambda *a: "oui")
+    with pytest.raises(SystemExit) as ex:
+        C.main_args(["annuler", "--db", env.db, "--session", "1", "--oui"])
+    out = capsys.readouterr().out
+    assert "--oui ne vaut pas pour une copie réelle" in out and "abandonnée" in str(ex.value)
+    assert files(env, "lib") == lib0 and _sessions(env.db)[0][1] is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="attributs Windows")
+def test_V7_purge_refusee_rend_la_lecture_seule(tmp_path):
+    """Constat 8 : suppression refusée -> la copie à l'écart garde son attribut « lecture seule »."""
+    import stat
+    import hashlib
+    q = tmp_path / "q.jpg"
+    q.write_bytes(b"contenu")
+    os.chmod(q, stat.S_IREAD)
+    with pytest.raises(OSError):
+        M.supprimer_verrouille(str(q), "0" * 64)                 # mauvaise empreinte : refus
+    assert q.exists() and os.stat(q).st_file_attributes & 0x1
+    M.supprimer_verrouille(str(q), hashlib.sha256(b"contenu").hexdigest())   # bonne empreinte : supprimé
+    assert not q.exists()
+
+
+def _ouvertes(sous):
+    """Connexions SQLite encore OUVERTES sur une base rangée sous le dossier sous (les autres tests n'y comptent pas)."""
+    import gc
+    n = 0
+    for o in gc.get_objects():
+        if isinstance(o, sqlite3.Connection):
+            try:
+                f = o.execute("PRAGMA database_list").fetchone()[2]
+            except sqlite3.ProgrammingError:                      # fermée
+                continue
+            if f and os.path.normcase(f).startswith(os.path.normcase(str(sous))):
+                n += 1
+    return n
+
+
+def test_V8_commandes_referment_leurs_bases(tmp_path, monkeypatch, capsys):
+    """Base jamais laissée ouverte par une commande (l'assistant enchaîne tout dans un seul processus :
+    sous Windows, une base ouverte empêche d'éjecter le disque ou de déplacer le dossier)."""
+    fam = tmp_path / "FAM"
+    fam.mkdir()
+    (tmp_path / "D2").mkdir()
+    monkeypatch.setenv("TRIPHOTOS_VOLUMES", json.dumps({str(fam): {"serial": "F1", "label": "Famille"}}))
+    monkeypatch.setenv("TRIPHOTOS_DISQUES", json.dumps({str(tmp_path): "d1", str(tmp_path / "D2"): "d2"}))
+    monkeypatch.setenv("TRIPHOTOS_BOOT", "1000")
+    db, lib = _setup_lib(fam)
+    bk = str(tmp_path / "D2" / "Sauvegarde")
+    app(db)
+    K.main_args(["--db", db, "--complet"])
+    B.main([bk, "--db", db])
+    monkeypatch.setenv("TRIPHOTOS_BOOT", "2000")
+    B.main(["--verifier", bk, "--db", db])
+    M.main(["preparer", "--source", str(fam / "src"), "--db", db])
+    M.main(["etat", "--db", db])
+    with pytest.raises(SystemExit):
+        M.main(["purger", "--lot", "9", "--db", db])               # sortie en erreur : fermée quand même
+    assert _ouvertes(tmp_path) == 0
+    os.rename(fam, tmp_path / "FAM2")                              # refusé sous Windows si la base était ouverte
+
+
+def test_V9_disque_change_pendant_la_confirmation(env, capsys, monkeypatch):
+    """Revue des corrections : le disque est REvérifié après la confirmation (elle a pu attendre des heures)."""
+    lib0 = files(env, "lib")
+
+    def debranche_pendant_la_question(*a):
+        monkeypatch.setenv("TRIPHOTOS_VOLUMES", json.dumps({str(env.tmp): {"serial": "BBBB", "label": "X"}}))
+        return "ANNULER"
+    monkeypatch.setattr("builtins.input", debranche_pendant_la_question)
+    with pytest.raises(SystemExit) as ex:
+        C.main_args(["annuler", "--db", env.db, "--session", "1"])
+    assert "a changé pendant la confirmation" in str(ex.value)
+    assert files(env, "lib") == lib0 and _sessions(env.db)[0][1] is None
+
+
+def test_V10_copie_reelle_sans_marqueur_refusee(env, capsys, monkeypatch):
+    """Un dossier du même nom sans marqueur (autre disque, base sans numéro noté) : refus."""
+    monkeypatch.delenv("TRIPHOTOS_VOLUMES")
+    os.rename(env.lib, env.lib + "_vrai")
+    os.makedirs(env.lib)
+    with pytest.raises(SystemExit) as ex:
+        annuler_reel(["annuler", "--db", env.db, "--session", "1"])
+    assert "pas de marqueur" in str(ex.value) and _sessions(env.db)[0][1] is None
+
+
+def test_V11_identifier_compare_les_numeros_de_serie(env):
+    """volumes.identifier seul (sans suivre()) : un autre numéro à la lettre notée -> refus motivé."""
+    from tri_photos import volumes as V
+    c = sqlite3.connect(env.db)
+    c.executescript(V.SCHEMA)
+    c.execute("INSERT OR REPLACE INTO volumes (serial, mount, label, seen) VALUES ('AAAA', ?, 'T', '')",
+              (str(env.tmp) + os.sep,))
+    ls_a = {str(env.tmp) + os.sep: {"serial": "AAAA", "label": "T"}}
+    ls_b = {str(env.tmp) + os.sep: {"serial": "BBBB", "label": "X"}}
+    assert V.identifier(c, env.lib, ls=ls_a) is None
+    assert "autre disque" in V.identifier(c, env.lib, ls=ls_b)
+    assert "autre disque" in V.identifier(c, env.lib, ls={})             # lettre non identifiable
+    c.close()
+
+
+def test_V12_annuler_dans_une_sauvegarde_refuse(env, capsys):
+    """La racine d'une session pointée DANS une sauvegarde (copie de la photothèque) : refus."""
+    c = sqlite3.connect(env.db)
+    c.execute("UPDATE sessions SET racine=? WHERE id=1", (os.path.join(env.bk, "Phototheque"),))
+    c.commit()
+    c.close()
+    with pytest.raises(SystemExit) as ex:
+        annuler_reel(["annuler", "--db", env.db, "--session", "1"])
+    assert "sauvegarde" in str(ex.value)

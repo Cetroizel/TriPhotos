@@ -235,7 +235,7 @@ def test_E9_trier_sans_argument_lance_l_assistant(tmp_path):
     import subprocess
     r = subprocess.run([sys.executable, os.path.join(BASE, "trier.py"), "assistant", "--db",
                         str(tmp_path / "t" / "i.db"), "--regles", rules(tmp_path)],
-                       input="0\n", capture_output=True, text=True, timeout=60)
+                       input="0\n", capture_output=True, encoding="utf-8", errors="replace", timeout=60)
     assert r.returncode == 0 and "TriPhotos —" in r.stdout and "À bientôt" in r.stdout
 
 

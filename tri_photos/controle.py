@@ -24,6 +24,7 @@ import argparse
 from collections import Counter, defaultdict
 from datetime import datetime
 
+from . import socle as _S_
 from . import classer as C
 from . import chemins as P
 
@@ -50,7 +51,7 @@ def _ro(path):
     if not os.path.isfile(path):
         sys.exit(f"Base introuvable : {path}")
     import pathlib
-    db = sqlite3.connect(pathlib.Path(os.path.abspath(path)).as_uri() + "?mode=ro", uri=True, timeout=300)
+    db = _S_.connecter(pathlib.Path(os.path.abspath(path)).as_uri() + "?mode=ro", uri=True, timeout=300)
     db.row_factory = sqlite3.Row
     return db
 
@@ -264,7 +265,7 @@ def _run(args):
 
 
 def _record(args, info, target, result, counts, n_block, blocking_warn, complet):
-    w = sqlite3.connect(args.db, timeout=300)            # seule écriture : le résultat du contrôle
+    w = _S_.connecter(args.db, timeout=300)            # seule écriture : le résultat du contrôle
     w.executescript(SCHEMA)
     cols = {r[1] for r in w.execute("PRAGMA table_info(controles)")}
     if "epoque" not in cols:
@@ -343,6 +344,7 @@ def _verdict(args, trial, complet, counts, n_block, blocking_warn, result, cat_o
     sys.exit(1)
 
 
+@_S_.ferme_bases
 def main_args(argv):
     ap = argparse.ArgumentParser(prog="trier.py controle", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -355,6 +357,7 @@ def main_args(argv):
     cmd_controle(args)
 
 
+@_S_.ferme_bases
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

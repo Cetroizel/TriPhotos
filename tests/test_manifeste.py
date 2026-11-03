@@ -78,3 +78,18 @@ def test_E3_fichier_en_plus_signale_non_bloquant(tmp_path, capsys):
     M.verifier(str(b))
     out = capsys.readouterr().out
     assert "fichiers en plus" in out and "COMPLET" in out
+
+
+# ============================================================================= V : relecture Claude Code (nov. 2026)
+
+def test_V1_verdict_dit_ce_qu_il_couvre(tmp_path, capsys):
+    """Constat 10 : la base (travail\\) n'est volontairement PAS transférée (une base par ordinateur) ; le
+    manifeste le dit en le créant, et le verdict dit exactement ce qu'il couvre."""
+    b = outil(tmp_path)
+    M.creer(str(b), str(tmp_path / "absente.db"))
+    out = capsys.readouterr().out
+    assert "ne couvre PAS travail" in out and "Ne supprime jamais le dossier TriPhotos" in out
+    os.remove(b / "travail" / "inventaire.db")                    # absente : normal, elle reste sur l'ancien PC
+    M.verifier(str(b))
+    out = capsys.readouterr().out
+    assert "transfert COMPLET" in out and "la base et les règles" in out
