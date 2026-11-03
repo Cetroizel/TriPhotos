@@ -25,19 +25,20 @@ if ($Photos) {                                   # -Photos <dossier> : prendre l
     $cam = @(Get-ChildItem -LiteralPath $Photos -File -Recurse -Depth 3 -ErrorAction SilentlyContinue |
              Where-Object { $_.Name -notlike '.*' })
 }
-$photos = @($cam | Where-Object { $_.Extension -eq '.jpg' } | Select-Object -First 25)
+# $jpg, pas $photos : PowerShell ignore la casse, $photos serait le paramètre [string]$Photos
+$jpg = @($cam | Where-Object { $_.Extension -eq '.jpg' } | Select-Object -First 25)
 $videos = @($cam | Where-Object { $_.Extension -eq '.mp4' } | Sort-Object Length | Select-Object -First 3)
 $capt   = @(Liste 'sdcard\Pictures\Screenshots' | Select-Object -First 3)
-if ($photos.Count -lt 5) { throw "Pas assez de photos .jpg trouvées (copies_telephones, ou -Photos <dossier>)." }
+if ($jpg.Count -lt 5) { throw "Pas assez de photos .jpg trouvées (copies_telephones, ou -Photos <dossier>)." }
 New-Item -ItemType Directory -Force "$Src\Camera", "$Src\Captures", "$Src\Doublons", $Essai | Out-Null
 Set-Content -LiteralPath $memo -Value $Disque -Encoding UTF8                     # lettre retenue pour la suite
 Set-Content -LiteralPath "$Racine\ESSAI_TRIPHOTOS.txt" -Value "Dossier d'essai TriPhotos (effaçable par essai_nettoyer.ps1)."
-foreach ($f in $photos + $videos) { Copy-Item -LiteralPath $f.FullName -Destination "$Src\Camera" }
+foreach ($f in $jpg + $videos) { Copy-Item -LiteralPath $f.FullName -Destination "$Src\Camera" }
 foreach ($f in $capt) { Copy-Item -LiteralPath $f.FullName -Destination "$Src\Captures" }
-Copy-Item -LiteralPath $photos[2].FullName -Destination "$Src\Doublons\copie_identique.jpg"          # un doublon
-Set-Content -LiteralPath "$Src\Camera\$($photos[0].BaseName).xmp" -Value '<x:xmpmeta>essai</x:xmpmeta>'  # un compagnon
-Set-Content -LiteralPath "$Src\Camera\$($photos[1].BaseName).txt" -Value 'note'                      # un fichier lié inconnu
-Write-Host ("  {0} photos, {1} vidéos, {2} captures, 1 doublon, 1 .xmp, 1 .txt" -f $photos.Count, $videos.Count, $capt.Count)
+Copy-Item -LiteralPath $jpg[2].FullName -Destination "$Src\Doublons\copie_identique.jpg"          # un doublon
+Set-Content -LiteralPath "$Src\Camera\$($jpg[0].BaseName).xmp" -Value '<x:xmpmeta>essai</x:xmpmeta>'  # un compagnon
+Set-Content -LiteralPath "$Src\Camera\$($jpg[1].BaseName).txt" -Value 'note'                      # un fichier lié inconnu
+Write-Host ("  {0} photos, {1} vidéos, {2} captures, 1 doublon, 1 .xmp, 1 .txt" -f $jpg.Count, $videos.Count, $capt.Count)
 Empreintes $Src | Export-Csv -LiteralPath "$Essai\empreintes_avant.csv" -NoTypeInformation -Encoding UTF8
 Write-Host ("  empreintes notées : {0} fichiers" -f (Compte $Src))
 Write-Host "  attendu plus loin : le ménage écarte tout sauf la photo qui a un .txt du même nom (« fichier lié inconnu »),"

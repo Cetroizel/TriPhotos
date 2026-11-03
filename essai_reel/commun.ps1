@@ -29,11 +29,11 @@ function Py {
     if ($LASTEXITCODE -ne 0) { throw "ARRÊT : la commande a échoué (code $LASTEXITCODE) : trier.py $($args[0]) $($args[1])" }
 }
 
-function Sql($q) {
+function Sql($requete) {
     # Lecture seule de la base d'ESSAI ; une valeur par ligne
     # table absente : n'affiche rien ; toute autre erreur (base verrouillée, abîmée…) : affiche ERREUR
     $code = "import sqlite3,sys,pathlib`ntry:`n    c=sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True)`n    [print('' if v is None else v) for r in c.execute(sys.argv[2]) for v in r]`nexcept sqlite3.OperationalError as e:`n    print('' if 'no such table' in str(e) else 'ERREUR')`nexcept Exception:`n    print('ERREUR')"
-    & python -c $code $Db $q
+    & python -c $code $Db $requete
 }
 
 function MarquerEssai {

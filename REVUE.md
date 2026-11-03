@@ -103,8 +103,10 @@ python -m pytest -q tests                      # ~550 tests, ~7 min ; exiftool r
 ou `-Photos`, scan, plan, photothèque d'essai, contrôle, sauvegarde sur le disque externe), **redémarrage**, `essai_2.ps1` (preuve, écarter, remettre, comparaison des
 empreintes), `essai_3.ps1` (écarter puis **supprimer** les copies ; délai ramené à 0 pour la base d'essai
 seulement), `essai_nettoyer.ps1`. Les trois essais ont réussi le 3 novembre 2026 sur un PC Windows 11
-(C: + disque USB), avant que les scripts ne prennent l'option `-Disque` et ne marquent la base d'essai
-(`MarquerEssai`, seule base où le délai d'essai agit) : à refaire avec la version actuelle.
+(C: + disque USB), puis de nouveau le même soir avec la version actuelle (après la relecture Claude Code) :
+redémarrage complet détecté (`b:67` -> `b:68`), sauvegarde prouvée, 34 sources identiques après
+écarter/remettre, purge de 31 fichiers (délai levé par le marqueur de la base d'essai), `.xmp` gardé puis
+remis, 0 contenu perdu. Les refaire après toute modification de `menage.py`, `sauvegarde.py` ou `socle.py`.
 
 ## 6. Déjà vu par les relectures précédentes (ne pas s'y arrêter, sauf régression)
 
