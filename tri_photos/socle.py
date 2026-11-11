@@ -119,42 +119,56 @@ def same_machine(stored_name, stored_guid):
 
 # ----------------------------------------------------------------------------- verrou d'écriture
 _held = {}
+_attente = {}        # verrous demandés alors que la base n'existait pas encore : pris dès qu'elle est créée
+
+
+def _prendre(path):
+    """Prend le verrou système sur path (.lock) ; sinon arrête la commande (rien n'a été modifié)."""
+    f = open(path, "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        sys.exit("Une autre commande TriPhotos travaille déjà sur cette base (autre fenêtre, ou l'assistant "
+                 "ouvert ?). Attends qu'elle finisse, puis relance. Rien n'a été modifié.")
+    return f
 
 
 class Verrou:
     """Verrou système sur <base>.lock : libéré automatiquement si le processus meurt.
-    Réentrant dans un même processus (l'assistant enchaîne les commandes)."""
+    Réentrant dans un même processus (l'assistant enchaîne les commandes).
+    Base pas encore créée : rien n'est créé tout de suite (une --db mal tapée vers un dossier existant n'y
+    laisse aucun « .lock ») ; le verrou est pris DÈS que la base est créée (verrou_base_creee, par open_db),
+    si bien qu'un premier scan de plusieurs heures est protégé comme les autres."""
 
     def __init__(self, db_path):
         self.path = os.path.abspath(db_path) + ".lock"
-        self.f = None
 
     def __enter__(self):
         key = os.path.normcase(self.path)
         if key in _held:
             _held[key][1] += 1
-            return self
-        if not os.path.isfile(self.path[:-len(".lock")]):
-            return self                                   # pas encore de base : rien à protéger, ne rien créer
-            #   (une --db mal tapée vers un dossier existant n'y laisse donc pas de « .lock »)
-        f = open(self.path, "a+")
-        try:
-            if os.name == "nt":
-                import msvcrt
-                f.seek(0)
-                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            f.close()
-            sys.exit("Une autre commande TriPhotos travaille déjà sur cette base (autre fenêtre, ou l'assistant "
-                     "ouvert ?). Attends qu'elle finisse, puis relance. Rien n'a été modifié.")
-        _held[key] = [f, 1]
+        elif key in _attente:
+            _attente[key][1] += 1
+        elif not os.path.isfile(self.path[:-len(".lock")]):
+            _attente[key] = [self.path, 1]
+        else:
+            _held[key] = [_prendre(self.path), 1]
         return self
 
     def __exit__(self, *exc):
         key = os.path.normcase(self.path)
+        if key in _attente:
+            _attente[key][1] -= 1
+            if _attente[key][1] <= 0:
+                del _attente[key]
+            return False
         ent = _held.get(key)
         if not ent:
             return False
@@ -170,6 +184,14 @@ class Verrou:
             ent[0].close()
             del _held[key]
         return False
+
+
+def verrou_base_creee(db_path):
+    """À appeler juste après avoir ouvert (donc créé) la base : prend le verrou demandé quand elle n'existait pas."""
+    key = os.path.normcase(os.path.abspath(db_path) + ".lock")
+    if key in _attente and key not in _held:
+        path, n = _attente.pop(key)
+        _held[key] = [_prendre(path), n]
 
 
 # ----------------------------------------------------------------------------- marqueurs

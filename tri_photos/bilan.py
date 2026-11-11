@@ -123,7 +123,10 @@ def bilan(db, exemples=0, out=print):
     for row in db.execute("""SELECT root, seen_run, kind, exif_json IS NOT NULL AS ej, exif_error IS NOT NULL AS ee,
                                     sha256 IS NOT NULL AS sh, COUNT(*) AS n, COALESCE(SUM(size), 0) AS octets
                              FROM files GROUP BY root, seen_run, kind, ej, ee, sh"""):
-        c = agg[row["root"]]
+        tel = row["root"].startswith("android://")
+        cle = ("téléphone " + row["root"][len("android://"):].split("/", 1)[0]) if tel else row["root"]
+        c = agg[cle]
+        c["telephone"] = 1 if tel else 0
         if row["seen_run"] < last.get(row["root"], 0):
             if row["kind"] in MEDIA:
                 c["disparus"] += row["n"]
@@ -133,7 +136,9 @@ def bilan(db, exemples=0, out=print):
         if row["kind"] in MEDIA or row["kind"] == A_IDENTIFIER:
             c["medias"] += n
             c["octets"] += row["octets"]
-            if row["ej"]:
+            if tel:
+                pass                             # téléphone : métadonnées jamais lues sur place (sur la COPIE au PC)
+            elif row["ej"]:
                 c["exif_ok"] += n
             elif row["ee"]:
                 c["exif_err"] += n
@@ -151,14 +156,16 @@ def bilan(db, exemples=0, out=print):
     out(f"  {'racine':28s} {'fichiers':>10s} {'médias':>9s} {'volume':>10s} {'méta OK':>9s} {'méta err':>8s} "
         f"{'méta à faire':>12s} {'empr. OK':>9s} {'empr. à faire':>13s}")
     tot = Counter()
-    for root in sorted(agg):
+    for root in sorted(agg, key=lambda r: (r.startswith("téléphone "), r)):
         c = agg[root]
-        etat = "" if root.startswith("android://") else (" (débranché)" if root.startswith("[disque débranché")
-                                                          or not os.path.isdir(root) else "")
+        tel = bool(c["telephone"])
+        etat = "" if tel else (" (débranché)" if root.startswith("[disque débranché") or not os.path.isdir(root) else "")
         nom = (root if len(root) <= 28 else "…" + root[-27:])
+        meta = (f"{'—':>9s} {'—':>8s} {'—':>12s}" if tel else
+                f"{_n(c['exif_ok']):>9s} {_n(c['exif_err']):>8s} {_n(c['exif_afaire']):>12s}")
         out(f"  {nom:28s} {_n(c['fichiers']):>10s} {_n(c['medias']):>9s} {_go(c['octets']):>10s} "
-            f"{_n(c['exif_ok']):>9s} {_n(c['exif_err']):>8s} {_n(c['exif_afaire']):>12s} "
-            f"{_n(c['empr_ok']):>9s} {_n(c['empr_afaire']):>13s}{etat}")
+            f"{meta} {_n(c['empr_ok']):>9s} {_n(c['empr_afaire']):>13s}{etat}")
+        c = Counter({k: v for k, v in c.items() if k != "telephone"})
         tot.update(c)
     out(f"  {'TOTAL':28s} {_n(tot['fichiers']):>10s} {_n(tot['medias']):>9s} {_go(tot['octets']):>10s} "
         f"{_n(tot['exif_ok']):>9s} {_n(tot['exif_err']):>8s} {_n(tot['exif_afaire']):>12s} "
@@ -176,12 +183,17 @@ def bilan(db, exemples=0, out=print):
         notes.append(f"{_n(tot['en_ligne'])} fichiers « en ligne seulement » (OneDrive…) non analysés")
     if tot["disparus"]:
         notes.append(f"{_n(tot['disparus'])} médias vus lors d'un scan précédent mais plus au dernier (déplacés, supprimés)")
+    if any(agg[k]["telephone"] for k in agg):
+        notes.append("téléphones : métadonnées « — » : elles sont lues sur la COPIE faite au PC (copies_telephones), "
+                     "pas sur le téléphone")
     for n in notes:
         out("  · " + n)
-    try:                                         # exclusions retenues : jamais en silence
-        ex = set()
-        for rs, e in db.execute("SELECT roots, exclure FROM runs WHERE exclure IS NOT NULL AND exclure <> '[]'"):
-            ex.update(json.loads(e or "[]"))
+    try:                                         # exclusions retenues (celles que « Reprendre » proposera)
+        from .inventaire import exclusions_connues
+        racines = set()
+        for (rs,) in db.execute("SELECT roots FROM runs"):
+            racines.update(json.loads(rs or "[]"))
+        ex = exclusions_connues(db, sorted(racines))
         if ex:
             out("  · dossiers exclus lors d'un scan (non parcourus ; « Reprendre » propose de les exclure encore) :")
             for e in sorted(ex):
@@ -224,6 +236,8 @@ def bilan(db, exemples=0, out=print):
 
     # ------------------------------------------------------------------ copies vers la photothèque
     if "sessions" in has:
+        from .exports import erreurs_de_copie
+        a_regler = Counter(e["session"] for e in erreurs_de_copie(db))
         out("\n--- Copies vers la photothèque (sessions) ---")
         for s in db.execute("SELECT id, started, finished, racine, filtre, annulee FROM sessions ORDER BY id"):
             try:
@@ -234,7 +248,9 @@ def bilan(db, exemples=0, out=print):
                                          (s["id"],)))) if "journal" in has else Counter()
             etat = "annulée" if s["annulee"] else ("terminée" if s["finished"] else "INTERROMPUE (relancer appliquer)")
             out(f"  session {s['id']:3d}  {'essai ' if essai else 'RÉELLE'} {(s['started'] or '')[:16]}  {etat}  -> "
-                f"{s['racine']}  : " + ", ".join(f"{k} {_n(n)}" for k, n in sorted(st.items())))
+                f"{s['racine']}  : " + ", ".join(f"{k} {_n(n)}" for k, n in sorted(st.items()))
+                + (f"  (erreurs encore à régler : {_n(a_regler[s['id']])} — « {P.CMD} exporter copies_erreurs »)"
+                   if a_regler[s["id"]] else ("  (erreurs toutes réglées depuis)" if st.get("erreur") else "")))
     if "controles" in has:
         c = db.execute("SELECT at, mode, verifies, reste, problemes, complet FROM controles ORDER BY id DESC LIMIT 1").fetchone()
         if c:

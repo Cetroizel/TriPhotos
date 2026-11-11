@@ -1137,7 +1137,12 @@ python trier.py exporter a_verifier         # ce que le plan range dans « À v�
 python trier.py exporter exclus             # ce que le plan exclut, et pourquoi
 python trier.py exporter doublons           # chaque copie en trop, avec le fichier gardé
 python trier.py exporter telephone_absents  # contenus d'un téléphone qui n'arriveraient pas
+python trier.py exporter copies_erreurs     # fichiers qu'une copie (essai ou réelle) n'a pas pu copier, et pourquoi
+                                            # (une erreur réglée depuis par une reprise n'y figure plus)
 ```
+
+Dans le bilan, un **téléphone** tient sur une ligne, et ses colonnes « méta » affichent `—` : les
+métadonnées ne sont jamais lues sur le téléphone, mais sur sa copie au PC (`copies_telephones`).
 
 Les listes tirées du plan sont refusées si le plan est périmé (refais-le d'abord). Un nom de fichier
 qui commence par `=`, `+`, `-` ou `@` est précédé d'une apostrophe, pour qu'Excel ne l'exécute pas
@@ -1383,7 +1388,7 @@ python trier.py scan "<…>" --sans-comptage  # reprise sans recompter (total du
 
 # --- Comprendre ce qui se passe (lecture seule ; journaux : travail\journaux\)
 python trier.py bilan [--exemples 5]
-python trier.py exporter erreurs|scan_restant|illisibles|a_verifier|exclus|doublons|telephone_absents
+python trier.py exporter erreurs|scan_restant|illisibles|a_verifier|exclus|doublons|telephone_absents|copies_erreurs
 
 # --- Téléphone (un seul branché)
 python trier.py telephone scan [--dossier /sdcard/DCIM]

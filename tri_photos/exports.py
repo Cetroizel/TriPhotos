@@ -10,6 +10,7 @@ Listes :
   exclus             fichiers exclus par le plan, avec la raison
   doublons           copies en trop, avec le fichier gardé à sa place
   telephone_absents  contenus d'un téléphone qui n'arriveraient pas dans la photothèque
+  copies_erreurs     fichiers qu'une copie vers la photothèque (essai ou réelle) n'a pas pu copier, et pourquoi
 
 Fichier : <dossier de la base>\\exports\\<liste>_AAAA-MM-JJ_HHMMSS.csv — séparateur « ; », accents lisibles par
 Excel, jamais d'écrasement. Il CONTIENT DES NOMS DE FICHIERS : il reste sur cet ordinateur (comme la base).
@@ -18,6 +19,7 @@ Les listes tirées du plan sont refusées si le plan est périmé (refais-le d'a
 import os
 import re
 import csv
+import json
 import sys
 import argparse
 from datetime import datetime
@@ -27,7 +29,8 @@ from . import chemins as P
 from . import bilan as BL
 from . import inventaire as I
 
-LISTES = ("erreurs", "scan_restant", "illisibles", "a_verifier", "exclus", "doublons", "telephone_absents")
+LISTES = ("erreurs", "scan_restant", "illisibles", "a_verifier", "exclus", "doublons", "telephone_absents",
+          "copies_erreurs")
 DU_PLAN = ("a_verifier", "exclus", "doublons", "telephone_absents")
 DOSSIER = "exports"
 _FORMULE = re.compile(r"^[=+\-@\t\r]")
@@ -103,6 +106,10 @@ def lignes(db, liste, regles=None, tous=False):
                                                                                         "illisible au dernier scan")
                 yield [raison, r["path"], r["size"]]
         return ["raison", "chemin", "taille_octets"], gen()
+    if liste == "copies_erreurs":
+        return (["session", "type", "session annulée", "chemin d'origine", "destination", "message"],
+                ([r["session"], "essai" if r["essai"] else "RÉELLE", "oui" if r["annulee"] else "",
+                  r["src"], r["dest"], r["message"]] for r in erreurs_de_copie(db)))
     # -------- listes tirées du plan
     per = BL.plan_perime(db)
     if per:
@@ -132,6 +139,32 @@ def lignes(db, liste, regles=None, tous=False):
         C.phone_orphans(db, plan, details)
         return ["raison", "chemin sur le téléphone"], ([r, p] for r, p in sorted(details))
     sys.exit(f"Liste inconnue : {liste}. Listes : {', '.join(LISTES)}")
+
+
+def erreurs_de_copie(db):
+    """Erreurs de copie vers la photothèque ENCORE d'actualité : « appliquer » ajoute une ligne à chaque
+    tentative ; une erreur réglée ensuite (même source copiée ou déjà présente, plus tard, dans une session non
+    annulée) n'est pas listée."""
+    has = BL.tables(db)
+    if "journal" not in has or "sessions" not in has:
+        return []
+    reglee = {}
+    for src, rid in db.execute("""SELECT j.src, MAX(j.rowid) FROM journal j JOIN sessions s ON s.id = j.session
+                                  WHERE j.status IN ('copie', 'deja_present') AND s.annulee IS NULL GROUP BY j.src"""):
+        reglee[src] = rid
+    out = []
+    for r in db.execute("""SELECT j.rowid AS rid, j.session, s.filtre, s.annulee, j.src, j.dest, j.message
+                           FROM journal j LEFT JOIN sessions s ON s.id = j.session
+                           WHERE j.status = 'erreur' ORDER BY j.session, j.src"""):
+        if reglee.get(r["src"], -1) > r["rid"]:
+            continue
+        try:
+            essai = bool(json.loads(r["filtre"] or "{}").get("echantillon"))
+        except ValueError:
+            essai = False
+        out.append({"session": r["session"], "essai": essai, "annulee": r["annulee"], "src": r["src"],
+                    "dest": r["dest"], "message": r["message"]})
+    return out
 
 
 def _dossiers_a_verifier(regles):

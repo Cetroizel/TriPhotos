@@ -306,7 +306,8 @@ def test_X_5_formules_neutralisees():
 
 
 def test_X_E1_noms_pieges(tmp_path, capsys):
-    for nom in ("a;b.jpg", 'gui"llemet.jpg', "=formule.jpg"):
+    noms = ["a;b.jpg", "gui'llemet.jpg", "=formule.jpg"] + ([] if os.name == "nt" else ['gui"llemet.jpg'])
+    for nom in noms:                                               # « " » est interdit dans un nom sous Windows
         jpeg(tmp_path / "src" / nom, color=(len(nom), 1, 1), DateTimeOriginal="2020:01:01 10:00:00")
     db = str(tmp_path / "i.db")
     I.main_args(["scan", str(tmp_path / "src"), "--db", db])
@@ -319,6 +320,20 @@ def test_X_E1_noms_pieges(tmp_path, capsys):
     p, n = X.exporter(db, "erreurs", tous=True)
     rows = _csv(p)
     assert any(r[3].endswith("a;b.jpg") for r in rows[1:]) and any(r[4] == "'=1+1" for r in rows[1:])
+    # chaque nom piégé ressort tel quel (le « = » en tête d'un NOM n'est pas en tête de cellule : chemin complet)
+    c = sqlite3.connect(db)
+    chemins = {os.path.basename(r[0]) for r in c.execute("SELECT src FROM plan")}
+    c.close()
+    assert set(noms) <= chemins
+    import tempfile
+    cible = os.path.join(tempfile.mkdtemp(), "noms.csv")
+    with open(cible, "w", newline="", encoding="utf-8-sig") as f:
+        import csv as _c
+        _c.writer(f, delimiter=";").writerows([[X.cellule(os.path.join("C:", n))] for n in noms]
+                                               + [[X.cellule(n)] for n in noms])
+    lus = {r[0] for r in _csv(cible)}
+    assert {os.path.join("C:", n) for n in noms} <= lus                     # guillemets, ; et apostrophes intacts
+    assert "'=formule.jpg" in lus                                         # un nom NU qui commence par = : neutralisé
 
 
 def test_X_E2_dossier_d_export_impossible(base, capsys):
@@ -527,3 +542,90 @@ def test_V6_bilan_montre_les_exclusions(tmp_path, capsys):
     capsys.readouterr()
     BL.main(["--db", db])
     assert str(tmp_path / "src" / "Ancien") in capsys.readouterr().out
+
+
+def test_B_A4_telephone_sans_metadonnees_attendues(base, capsys):
+    """Données réelles : un téléphone n'a jamais de métadonnées sur place ; le bilan ne doit pas réclamer un rescan."""
+    db, lib = base
+    c = sqlite3.connect(db)
+    for i, d in enumerate(("DCIM", "Pictures")):
+        c.execute("""INSERT INTO files (path, root, dir, name, ext, size, mtime, kind, sha256, magic, seen_run)
+                     VALUES (?, ?, ?, 'x.jpg', '.jpg', 10, 0, 'photo', ?, 'jpeg', 1)""",
+                  (f"android://SER1/sdcard/{d}/x.jpg", f"android://SER1/sdcard/{d}", f"android://SER1/sdcard/{d}",
+                   f"sha{i}"))
+    c.commit()
+    c.close()
+    BL.main(["--db", db])
+    out = capsys.readouterr().out
+    lignes = [l for l in out.splitlines() if "téléphone SER1" in l]
+    assert len(lignes) == 1 and "—" in lignes[0]                    # un téléphone = une ligne, sans métadonnées
+    assert "sans métadonnées" not in out
+
+
+def test_X_A6_erreurs_de_copie(base, capsys):
+    db, lib = base
+    app(db)
+    c = sqlite3.connect(db)
+    c.execute("INSERT INTO journal (session, src, dest, status, message) VALUES (1, 'C:/a.jpg', 'P/a.jpg', 'erreur', "
+              "'copie différente de l''original')")
+    c.commit()
+    c.close()
+    p, n = X.exporter(db, "copies_erreurs")
+    assert n == 1 and _csv(p)[1][:4] == ["1", "RÉELLE", "", "C:/a.jpg"]
+
+
+# ============================================================================= relecture hostile n° 3
+
+AUTRE_FENETRE = """
+import sys; sys.path.insert(0, %r)
+from tri_photos import socle as S
+try:
+    with S.Verrou(sys.argv[1]):
+        print("VERROU_PRIS")
+except SystemExit:
+    print("REFUSE")
+""" % BASE
+
+
+def test_V7_base_neuve_verrouillee_des_sa_creation(tmp_path):
+    """Premier scan (base créée en cours de commande) : une autre fenêtre ne peut pas écrire en même temps."""
+    db = str(tmp_path / "i.db")
+    with S.Verrou(db):                                             # comme scan : base absente à l'entrée
+        assert not os.path.exists(db + ".lock")                   # rien de créé tant que la base n'existe pas
+        c = I.open_db(db)                                         # la base est créée -> verrou pris
+        try:
+            r = subprocess.run([sys.executable, "-c", AUTRE_FENETRE, db], capture_output=True, encoding="utf-8")
+            assert "REFUSE" in r.stdout, r.stdout + r.stderr
+        finally:
+            c.close()
+    r = subprocess.run([sys.executable, "-c", AUTRE_FENETRE, db], capture_output=True, encoding="utf-8")
+    assert "VERROU_PRIS" in r.stdout                               # et relâché à la fin
+
+
+def test_V8_erreur_de_copie_reglee_depuis_pas_listee(base, capsys):
+    db, lib = base
+    app(db)
+    c = sqlite3.connect(db)
+    c.execute("INSERT INTO journal (session, src, dest, status, message) VALUES (1,'C:/a.jpg','P/a.jpg','erreur','disque')")
+    c.execute("INSERT INTO journal (session, src, dest, status, message) VALUES (1,'C:/a.jpg','P/a.jpg','copie',NULL)")
+    c.execute("INSERT INTO journal (session, src, dest, status, message) VALUES (1,'C:/b.jpg','P/b.jpg','erreur','disque')")
+    c.commit()
+    c.close()
+    p, n = X.exporter(db, "copies_erreurs")
+    assert n == 1 and _csv(p)[1][3] == "C:/b.jpg"
+    BL.main(["--db", db])
+    assert "erreurs encore à régler : 1" in capsys.readouterr().out
+
+
+def test_V9_bilan_n_affiche_que_les_exclusions_en_vigueur(base, capsys):
+    db, lib = base
+    c = sqlite3.connect(db)
+    I._migrer_runs(c)
+    c.execute("INSERT INTO runs (started, roots, exclure, finished) VALUES ('2020', ?, ?, '2020')",
+              (json.dumps(["C:\\R"]), json.dumps(["C:\\R\\Ancien"])))
+    c.execute("INSERT INTO runs (started, roots, exclure, finished) VALUES ('2021', ?, '[]', '2021')",
+              (json.dumps(["C:\\R"]),))
+    c.commit()
+    c.close()
+    BL.main(["--db", db])
+    assert "Ancien" not in capsys.readouterr().out

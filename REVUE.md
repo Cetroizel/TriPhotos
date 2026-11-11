@@ -141,7 +141,12 @@ Journal, bilan, exports et reprise de scan (novembre 2026) : relus de façon hos
 famille V) — `--db` mal tapée qui créait un journal et un `.lock` dans un dossier qui n'est pas à l'outil,
 Ctrl+C au pire moment qui laissait la sortie de l'écran détournée pour les commandes suivantes de l'assistant,
 journal d'une autre commande montré, base d'un autre PC migrée avant d'être refusée, export partiel laissé
-sur une coupure, exclusions reconduites en silence (désormais montrées, et abandonnables).
+sur une coupure, exclusions reconduites en silence (désormais montrées, et abandonnables). Relecture de ces
+corrections : le premier scan d'une base NEUVE tournait sans verrou (le verrou est désormais pris dès la
+création de la base, `socle.verrou_base_creee`) ; `copies_erreurs` listait des erreurs réglées depuis par une
+reprise ; le bilan montrait des exclusions abandonnées. Accepté : sous Linux/macOS seulement, un export placé
+par lien dur dont le fichier temporaire ne peut pas être retiré est signalé « impossible » alors qu'il est
+complet (aucune perte).
 
 ## 7. Limites connues (choix assumés)
 

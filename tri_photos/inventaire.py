@@ -499,6 +499,7 @@ def open_db(path, create=True):
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         print(f"Nouvelle base créée : {os.path.abspath(path)}")
     db = _S_.connecter(path, timeout=300)     # attend (5 min max) qu'un autre script ait fini d'écrire
+    S.verrou_base_creee(path)                   # base neuve : le verrou demandé avant sa création est pris maintenant
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
     db.execute("PRAGMA journal_mode=WAL")

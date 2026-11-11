@@ -792,7 +792,8 @@ class Assistant:
                                                  "a_verifier": "Fichiers rangés dans « À vérifier »",
                                                  "exclus": "Fichiers exclus par le plan",
                                                  "doublons": "Copies en trop (et le fichier gardé)",
-                                                 "telephone_absents": "Contenus d'un téléphone qui n'arriveraient pas"}[x])
+                                                 "telephone_absents": "Contenus d'un téléphone qui n'arriveraient pas",
+                                                 "copies_erreurs": "Fichiers qu'une copie (essai ou réelle) n'a pas pu copier"}[x])
                                             for x in LISTES])
             if li:
                 run("exports", [li, *self.dbarg, "--regles", self.regles])
