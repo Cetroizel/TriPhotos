@@ -371,6 +371,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="trier.py disques", description=main.__doc__)
     ap.add_argument("--db", default=P.DB)
     args = ap.parse_args(argv)
+    from . import journal as _J_
+    _J_.demarrer("disques", getattr(args, "db", None), argv)
     ls = letters()
     if not ls:
         print("Aucun disque identifiable (le suivi des disques ne fonctionne que sous Windows).")

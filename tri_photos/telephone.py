@@ -747,6 +747,8 @@ def main_args(argv):
                    help="afficher N noms de fichiers par problème (à l'écran seulement)")
     v.set_defaults(func=cmd_verifier)
     args = ap.parse_args(argv)
+    from . import journal as _J_
+    _J_.demarrer("telephone " + args.cmd, getattr(args, "db", None), argv)
     with I.S.Verrou(args.db):                       # une seule commande écrit dans la base à la fois
         args.func(args)
 

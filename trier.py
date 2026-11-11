@@ -26,6 +26,10 @@ Sans argument : assistant pas à pas (menu qui propose l'étape suivante). Avec 
     python trier.py manifeste creer | verifier          empreintes avant / vérification après la copie
   Disques
     python trier.py disques                             lettres, numéros de série, disques connus de la base
+  Comprendre ce qui se passe (lecture seule)
+    python trier.py bilan [--exemples N]                état de la base, disque par disque, en nombres
+    python trier.py exporter <liste>                    liste détaillée en CSV pour Excel (erreurs, a_verifier…)
+    (chaque commande écrit aussi son journal : travail\\journaux\\)
   Souvenirs
     python trier.py souvenirs --phototheque <dossier> --sortie <dossier> --budget 3
 
@@ -50,6 +54,7 @@ GROUPES = {
     "manifeste": "manifeste",
     "sauvegarde": "sauvegarde",
     "menage": "menage",
+    "bilan": "bilan", "exporter": "exports",
 }
 
 
@@ -69,7 +74,15 @@ def main(argv):
     import importlib
     mod = importlib.import_module(f"tri_photos.{GROUPES[cmd]}")
     # inventaire et classer ont des sous-commandes (scan, plan…) ; telephone et souvenirs reçoivent la suite
-    mod.main(argv if GROUPES[cmd] in ("inventaire", "classer") else argv[1:])
+    try:
+        mod.main(argv if GROUPES[cmd] in ("inventaire", "classer") else argv[1:])
+    except KeyboardInterrupt:
+        sys.exit("\nInterrompu (Ctrl+C) : relance la même commande, elle reprend où elle en était.")
+    except Exception as e:                    # noqa: BLE001 — jamais de trace à l'écran (elle contient des chemins)
+        from tri_photos import journal
+        p = journal.dernier()
+        sys.exit(f"Erreur inattendue : {journal.expliquer(e)}."
+                 + (f"\nDétail (trace complète) dans le journal : {p}" if p else ""))
 
 
 if __name__ == "__main__":

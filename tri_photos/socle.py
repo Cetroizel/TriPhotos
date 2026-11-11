@@ -134,8 +134,9 @@ class Verrou:
         if key in _held:
             _held[key][1] += 1
             return self
-        if not os.path.isdir(os.path.dirname(self.path)):
+        if not os.path.isfile(self.path[:-len(".lock")]):
             return self                                   # pas encore de base : rien à protéger, ne rien créer
+            #   (une --db mal tapée vers un dossier existant n'y laisse donc pas de « .lock »)
         f = open(self.path, "a+")
         try:
             if os.name == "nt":
@@ -214,16 +215,26 @@ def fermer_bases(garder=0):
 
 def ferme_bases(f):
     """Décorateur des points d'entrée : en sortant (même sur erreur), la commande ferme les bases qu'elle a
-    ouvertes, et seulement celles-là (une commande appelée par une autre ne ferme pas la base de l'appelante)."""
+    ouvertes, et seulement celles-là (une commande appelée par une autre ne ferme pas la base de l'appelante),
+    puis termine son journal (journal.py) en y notant l'issue."""
     import functools
 
     @functools.wraps(f)
     def g(*a, **kw):
+        from . import journal
         avant = len(_BASES)
+        issue = None
         try:
+            journal.entree()
             return f(*a, **kw)
+        except BaseException as e:
+            issue = e
+            raise
         finally:
-            fermer_bases(avant)                  # seulement celles ouvertes PENDANT cette commande
+            try:
+                fermer_bases(avant)              # seulement celles ouvertes PENDANT cette commande
+            finally:
+                journal.sortie(issue)            # le journal note l'issue (arrêt, Ctrl+C, erreur et sa trace)
     return g
 
 

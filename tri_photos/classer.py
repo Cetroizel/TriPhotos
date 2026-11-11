@@ -450,8 +450,9 @@ def build_plan(db, rules):
     return out
 
 
-def phone_orphans(db, plan):
-    """Contenu du téléphone qui n'arriverait PAS dans la photothèque (hors catégories ignorées)."""
+def phone_orphans(db, plan, details=None):
+    """Contenu du téléphone qui n'arriverait PAS dans la photothèque (hors catégories ignorées).
+    details : liste à remplir de (raison, chemin sur le téléphone) pour les exports."""
     present, _ = I.present_rows(db)
     phone_rows = defaultdict(list)
     for r in present:
@@ -493,10 +494,14 @@ def phone_orphans(db, plan):
         if not ps:
             if not any((src, s) in copied_present for src in phone_rows[s]):
                 out["contenu du téléphone absent du PC (copie non faite ?)"] += 1
+                if details is not None:
+                    details.append(("contenu du téléphone absent du PC (copie non faite ?)", phone_rows[s][0]))
         elif not any(p["action"] in ("copier", "doublon", "en_place") for p in ps) and \
                 not any((p.get("raison") or "").startswith("catégorie") for p in ps) and \
                 not any(_key(p["src"]) in phone_copies for p in ps):
             out["contenu du téléphone exclu par un dossier/emplacement exclu"] += 1
+            if details is not None:
+                details.append(("contenu du téléphone exclu par un dossier/emplacement exclu", phone_rows[s][0]))
     return out
 
 
@@ -1185,6 +1190,8 @@ def main_args(argv):
     u.add_argument("--oui", action="store_true", help="ne pas demander de confirmation")
     u.set_defaults(func=cmd_annuler)
     args = ap.parse_args(argv)
+    from . import journal as _J_
+    _J_.demarrer(args.cmd, getattr(args, "db", None), argv)
     if getattr(args, "regles", None):
         P.regles_par_defaut(args.regles)
     with I.S.Verrou(args.db):                       # une seule commande écrit dans la base à la fois

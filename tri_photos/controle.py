@@ -354,6 +354,8 @@ def main_args(argv):
     ap.add_argument("--exemples", type=int, default=0, metavar="N",
                     help="afficher N chemins par type de problème (sur ton écran uniquement)")
     args = ap.parse_args(argv)
+    from . import journal as _J_
+    _J_.demarrer("controle", getattr(args, "db", None), argv)
     cmd_controle(args)
 
 

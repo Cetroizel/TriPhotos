@@ -116,23 +116,39 @@ def run(module, argv):
     """Lance une commande existante ; ses erreurs (sys.exit) et Ctrl+C reviennent au menu."""
     mod = importlib.import_module(f"tri_photos.{module}")
     print()
+    from . import journal
+    journal.reinitialiser()
     try:
         (mod.main_args if hasattr(mod, "main_args") else mod.main)(argv)
         return 0
     except SystemExit as e:
         if isinstance(e.code, str):
             print(e.code)
+            _journal_vu()
             return 1
+        if e.code:
+            _journal_vu()
         return e.code or 0
     except KeyboardInterrupt:
         print("\nInterrompu. Relance la même action pour reprendre.")
+        _journal_vu()
         return 130
     except EOFError:
         print("\n(entrée fermée : retour au menu)")
         return 1
     except Exception as e:                               # noqa: BLE001 — jamais de trace, jamais de chemin
-        print(f"\nErreur inattendue ({type(e).__name__}) : retour au menu. Rien d'autre n'a été lancé.")
+        from . import journal
+        print(f"\nErreur inattendue : {journal.expliquer(e)}. Retour au menu ; rien d'autre n'a été lancé.")
+        _journal_vu()
         return 1
+
+
+def _journal_vu():
+    """Où trouver le détail de la commande qui vient de s'arrêter (le journal reste sur cet ordinateur)."""
+    from . import journal
+    p = journal.dernier()
+    if p:
+        print(f"(détail dans le journal : {p})")
 
 
 def pause():
@@ -140,7 +156,7 @@ def pause():
 
 
 def open_in_explorer(path):
-    if os.name == "nt" and os.path.exists(path):
+    if _S_.windows_reel() and os.path.exists(path):
         try:
             os.startfile(path)                     # noqa: S606 (ouvre l'Explorateur / l'application)
             return
@@ -412,15 +428,49 @@ class Assistant:
         run("telephone", ["verifier", *self.dbarg])
         pause()
 
+    def _scan_argv(self, roots, reprise=False):
+        """Arguments d'un rescan : mêmes exclusions que la dernière fois pour ces dossiers (sinon un rescan de
+        C: entier repasserait dans Windows et les programmes) ; pas de recomptage pour une reprise."""
+        argv = ["scan", *roots, *self.dbarg]
+        ex = []
+        if os.path.isfile(self.db):
+            try:
+                from . import inventaire as I
+                c = _S_.connecter(ro_uri(self.db), uri=True, timeout=30)
+                try:
+                    ex = I.exclusions_connues(c, roots)
+                finally:
+                    c.close()
+            except sqlite3.Error:                        # base d'avant cette version : pas d'exclusions notées
+                ex = []
+        ex = [e for e in ex if os.path.isdir(e)]
+        if ex:                                           # jamais reconduites en silence : on les montre
+            print("  Exclus la dernière fois (ils ne seront pas parcourus) :\n    " + "\n    ".join(ex))
+            if not yes("  Garder ces exclusions ?", default=True):
+                ex = []
+        for e in ex:
+            argv += ["--exclure", e]
+        if reprise:
+            argv.append("--sans-comptage")              # le total du scan précédent sert au pourcentage
+        return argv
+
     def reprendre(self, st):
         if st["interrupted"]:
             pcs = [r for r in st["interrupted"] if not r.startswith("android://")]
             print("Le dernier scan a été interrompu. Le relancer reprend là où il s'était arrêté.")
-            if pcs and yes(f"Reprendre ({', '.join(pcs)}) ?", default=True):
-                run("inventaire", ["scan", *pcs, *self.dbarg])
+            absents = [r for r in pcs if not os.path.isdir(r)]
+            pcs_ici = [r for r in pcs if r not in absents]
+            if absents:
+                print(f"  Pas accessible(s) maintenant (disque débranché ?) : {', '.join(absents)}")
+            if pcs_ici and yes(f"Reprendre ({', '.join(pcs_ici)})" + (" sans les autres" if absents else "") + " ?",
+                               default=True):
+                run("inventaire", self._scan_argv(pcs_ici, reprise=True))
                 return pause()
             if not pcs:
                 print("C'était un téléphone : rebranche-le, puis Inventorier > Un téléphone.")
+                return pause()
+            if not pcs_ici:
+                print("Rebranche ces disques, puis relance « Reprendre ».")
                 return pause()
         here = [r for r in st["sources"] if os.path.isdir(r) and not V.is_parked(r)]
         gone = [r for r in st["sources"] if r not in here]
@@ -433,7 +483,7 @@ class Assistant:
         if gone:
             print(f"  ({len(gone)} source(s) inaccessible(s) non proposée(s) : disque débranché ?)")
         if k:
-            run("inventaire", ["scan", *(here if k == "tout" else [k]), *self.dbarg])
+            run("inventaire", self._scan_argv(here if k == "tout" else [k]))
             pause()
 
     # --- plan
@@ -702,6 +752,9 @@ class Assistant:
                                 ("deplacer", "J'ai déplacé un dossier déjà scanné : mettre la base à jour"),
                                 ("verifier", "Vérifier les copies d'un téléphone"),
                                 ("rapport", "Rapport détaillé de l'inventaire (dossiers, sans noms de fichiers)"),
+                                ("bilan", "Bilan de la base : où en est chaque disque (nombres seulement)"),
+                                ("exporter", "Exporter une liste détaillée pour Excel (erreurs, À vérifier, doublons…)"),
+                                ("journaux", "Ouvrir le dossier des journaux (détail de chaque commande)"),
                                 ("lisezmoi", "Ouvrir le mode d'emploi (LISEZMOI.md)")])
         if k == "annuler":
             sess = st["essais"] + st["reels"]
@@ -728,6 +781,29 @@ class Assistant:
         elif k == "rapport":
             run("inventaire", ["rapport", *self.dbarg])
             pause()
+        elif k == "bilan":
+            run("bilan", [*self.dbarg])
+            pause()
+        elif k == "exporter":
+            from .exports import LISTES
+            li = choose("Quelle liste ?", [(x, {"erreurs": "Erreurs du dernier scan",
+                                                 "scan_restant": "Médias sans métadonnées ou sans empreinte",
+                                                 "illisibles": "Fichiers que le plan ne peut pas prendre en compte",
+                                                 "a_verifier": "Fichiers rangés dans « À vérifier »",
+                                                 "exclus": "Fichiers exclus par le plan",
+                                                 "doublons": "Copies en trop (et le fichier gardé)",
+                                                 "telephone_absents": "Contenus d'un téléphone qui n'arriveraient pas"}[x])
+                                            for x in LISTES])
+            if li:
+                run("exports", [li, *self.dbarg, "--regles", self.regles])
+                pause()
+        elif k == "journaux":
+            d = os.path.join(os.path.dirname(os.path.abspath(self.db)), "journaux")
+            if os.path.isdir(d):
+                open_in_explorer(d)
+            else:
+                print("Pas encore de journal.")
+                pause()
         elif k == "lisezmoi":
             open_in_explorer(os.path.join(P.BASE, "LISEZMOI.md"))
 
@@ -752,7 +828,7 @@ class Assistant:
                      ("controle", "Contrôle final"),
                      ("souvenirs", "Souvenirs : tirage pour le téléphone"),
                      ("menage", "Sauvegarde et ménage : 2ᵉ copie, mise à l'écart des originaux, suppression"),
-                     ("avance", "Avancé : annuler, disques, déplacer, vérifier un téléphone, rapport")]
+                     ("avance", "Avancé : annuler, disques, déplacer, vérifier un téléphone, rapport, bilan, exports, journaux")]
             absents = [k for k, ok in t.items() if not ok]
             if absents:
                 items.append(("installer", f"Installer les outils manquants ({', '.join(absents)})"))

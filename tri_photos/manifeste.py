@@ -154,6 +154,8 @@ def main(argv=None):
     ap.add_argument("--db", default=P.DB)
     ap.add_argument("--exemples", type=int, default=0, metavar="N", help="N chemins par problème (écran seulement)")
     args = ap.parse_args(sys.argv[1:] if argv is None else argv)
+    from . import journal as _J_
+    _J_.demarrer("manifeste " + args.action, getattr(args, "db", None), argv)
     try:
         if args.action == "creer":
             creer(os.path.abspath(args.dossier), args.db)

@@ -475,6 +475,8 @@ def main_args(argv):
     ap.add_argument("--graine", type=int, help="pour refaire exactement le même tirage")
     ap.add_argument("--date", help="date du jour à utiliser (AAAA-MM-JJ), pour « ce jour-là »")
     args = ap.parse_args(argv)
+    from . import journal as _J_
+    _J_.demarrer("souvenirs", getattr(args, "db", None), argv)
     try:
         run(args)
     except Stop as e:

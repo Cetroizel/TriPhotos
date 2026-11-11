@@ -514,6 +514,48 @@ def printable(p):
 
 def log_error(db, run, path, stage, msg):
     db.execute("INSERT INTO errors VALUES (?,?,?,?)", (run, printable(str(path)), stage, printable(str(msg))))
+    from . import journal
+    journal.note(f"erreur {stage} : {printable(str(path))} : {printable(str(msg))}")
+
+
+def _migrer_runs(db):
+    """Colonnes ajoutées à « runs » : exclusions du scan et nombre de fichiers compté (reprise sans recompter)."""
+    cols = {r[1] for r in db.execute("PRAGMA table_info(runs)")}
+    for col, typ in (("exclure", "TEXT"), ("total", "INTEGER")):
+        if col not in cols:
+            db.execute(f"ALTER TABLE runs ADD COLUMN {col} {typ}")
+    db.commit()
+
+
+def total_connu(db, roots):
+    """Nombre de fichiers compté lors d'un scan précédent des MÊMES racines (pour le pourcentage), sinon None."""
+    want = sorted(os.path.normcase(r) for r in roots)
+    for (rs, tot) in db.execute("SELECT roots, total FROM runs WHERE total IS NOT NULL ORDER BY id DESC"):
+        try:
+            if sorted(os.path.normcase(r) for r in json.loads(rs or "[]")) == want:
+                return tot
+        except ValueError:
+            continue
+    return None
+
+
+def exclusions_connues(db, roots):
+    """Exclusions (--exclure) du dernier scan qui couvrait chacune de ces racines : à réutiliser pour reprendre
+    ou rescanner (sinon, un rescan de C: entier repasserait dans Windows et les programmes)."""
+    out, vus = [], set()
+    for r in roots:
+        k = os.path.normcase(r)
+        for rs, ex in db.execute("SELECT roots, exclure FROM runs ORDER BY id DESC"):
+            try:
+                if k in {os.path.normcase(x) for x in json.loads(rs or "[]")}:
+                    for x in json.loads(ex or "[]"):
+                        if os.path.normcase(x) not in vus:
+                            vus.add(os.path.normcase(x))
+                            out.append(x)
+                    break
+            except ValueError:
+                continue
+    return out
 
 
 def present_rows(db):
@@ -802,7 +844,7 @@ def exif_pass(db, run, batch, exe):
     todo = db.execute(f"""SELECT path, kind, ext, dir FROM files WHERE seen_run=? AND exif_json IS NULL
                           AND kind IN ({','.join('?' * len(kinds))})""", (run, *kinds)).fetchall()
     if not todo:
-        return
+        return 0
     common = ["-json", "-charset", "filename=utf8", "-api", "QuickTimeUTC=1", "-api", "LargeFileSupport=1",
               "-m"] + [f"-{t}" for t in EXIF_TAGS]
     # ImageDataHash relit tout le fichier : utile pour les photos, trop coûteux pour des vidéos de plusieurs Go
@@ -859,6 +901,7 @@ def exif_pass(db, run, batch, exe):
     finally:
         et.close()
         pr.done()
+    return len(todo)
 
 
 def _stderr_for(stderr, path):
@@ -881,6 +924,8 @@ def hash_pass(db, run):
     todo = db.execute(f"""SELECT path, size FROM files WHERE seen_run=? AND sha256 IS NULL
                           AND kind IN ({','.join('?' * len(MEDIA_KINDS))})""",
                       (run, *MEDIA_KINDS)).fetchall()
+    if not todo:
+        return 0
     pr = Progress("empreintes", total=len(todo), unit="médias", total_bytes=sum(r["size"] for r in todo))
     for i, r in enumerate(todo, 1):
         try:
@@ -892,6 +937,7 @@ def hash_pass(db, run):
             db.commit()
     db.commit()
     pr.done()
+    return len(todo)
 
 
 # ----------------------------------------------------------------------------- commande scan
@@ -908,47 +954,79 @@ def cmd_scan(args):
                      "(ce n'est pas une source). Rien n'a été fait.")
         roots.append(n)
     roots = dedupe_roots(roots)
-    excludes = set()
+    excludes, excludes_orig = set(), set()
     for x in args.exclure:
         n = normalize_root(x)
         if not os.path.isdir(n):
             sys.exit(f"Dossier à exclure introuvable : {x}")
         excludes.add(os.path.normcase(n.rstrip("\\/")))
+        excludes_orig.add(n.rstrip("\\/"))
     exe = find_exiftool()                       # échoue AVANT des heures de travail
     db = open_db(args.db)
+    _migrer_runs(db)                            # seul le scan écrit dans « runs » : lui seul ajoute les colonnes
     V.record(db, roots)                         # numéro de série du disque de chaque racine
     S.bump(db, "inventaire")                    # l'inventaire change : plans et contrôles antérieurs périmés
-    cur = db.execute("INSERT INTO runs (started, roots) VALUES (?,?)",
-                     (datetime.now().isoformat(timespec="seconds"), json.dumps(roots)))
+    connu = total_connu(db, roots)
+    cur = db.execute("INSERT INTO runs (started, roots, exclure) VALUES (?,?,?)",
+                     (datetime.now().isoformat(timespec="seconds"), json.dumps(roots),
+                      json.dumps(sorted(excludes_orig))))
     run = cur.lastrowid
     db.commit()
     total = None
+    durees = []
+    t = time.time()
     if not args.sans_comptage:
         print("0/3 Comptage des fichiers (rapide, pour estimer la durée)")
         try:
             total = count_files(roots, excludes)
+            db.execute("UPDATE runs SET total=? WHERE id=?", (total, run))
+            db.commit()
         except KeyboardInterrupt:
             print("\nComptage interrompu : on continue sans pourcentage.")
+        durees.append(("comptage", time.time() - t))
+    elif connu:
+        total = connu
+        db.execute("UPDATE runs SET total=? WHERE id=?", (total, run))
+        db.commit()
+        print(f"0/3 Comptage sauté : environ {connu:,} fichiers d'après le scan précédent des mêmes dossiers".replace(",", " "))
+    etape = ""
     try:
+        etape, t = "parcours", time.time()
         print("1/3 Parcours des dossiers")
         walk(db, run, roots, args.db, total, excludes)
+        durees.append((etape, time.time() - t))
+        etape, t = "métadonnées", time.time()
         print("2/3 Métadonnées exiftool (et identification des formats douteux)")
-        exif_pass(db, run, args.batch, exe)
+        n = exif_pass(db, run, args.batch, exe)
+        if not n:
+            print("  rien à lire : tous les médias ont déjà leurs métadonnées (ou une erreur notée)")
+        durees.append((etape, time.time() - t))
         if not args.no_hash:
+            etape, t = "empreintes", time.time()
             print("3/3 Empreintes SHA-256 (détection des doublons)")
-            hash_pass(db, run)
+            n = hash_pass(db, run)
+            if not n:
+                print("  rien à calculer : tous les médias ont déjà leur empreinte")
+            durees.append((etape, time.time() - t))
     except KeyboardInterrupt:
         try:
             db.commit()
         except sqlite3.Error:
             pass
-        print("\n\nInterrompu. Le travail déjà fait est conservé dans la base : relancez la MÊME commande "
-              "pour reprendre (les fichiers déjà traités sont sautés).")
+        print("\n\nInterrompu" + (f" pendant l'étape « {etape} »" if etape else "")
+              + ". Le travail déjà fait est conservé dans la base : relancez la MÊME commande "
+              "pour reprendre (les fichiers déjà traités sont sautés ; --sans-comptage évite de recompter).")
         sys.exit(130)
     db.execute("UPDATE runs SET finished=? WHERE id=?", (datetime.now().isoformat(timespec="seconds"), run))
     db.commit()
     n_err = db.execute("SELECT COUNT(*) FROM errors WHERE run=?", (run,)).fetchone()[0]
     print(f"\nTerminé. Base : {args.db}  —  erreurs ce run : {n_err} (table 'errors')")
+    print("Récapitulatif : " + " · ".join(f"{e} {_duree(d)}" for e, d in durees))
+    if n_err:
+        from .bilan import categorie_erreur
+        c = Counter(categorie_erreur(m) for (m,) in db.execute("SELECT message FROM errors WHERE run=?", (run,)))
+        print("Erreurs par cause : " + ", ".join(f"{k} {v}" for k, v in c.most_common())
+              + f"   (liste : {P.CMD} exporter erreurs{P.opt_db(args.db)})")
     if P.HINTS:
         print(P.suite(f"{P.CMD} rapport{P.opt_db(args.db)}"))
 
@@ -1213,6 +1291,8 @@ def main_args(argv):
     r.add_argument("--exemples", action="store_true", help="afficher les noms de fichiers (sinon : leur dossier)")
     r.set_defaults(func=cmd_rapport)
     args = ap.parse_args(argv)
+    from . import journal as _J_
+    _J_.demarrer(args.cmd, getattr(args, "db", None), argv)
     with S.Verrou(args.db):                         # une seule commande écrit dans la base à la fois
         args.func(args)
 

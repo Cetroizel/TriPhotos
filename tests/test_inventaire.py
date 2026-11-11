@@ -748,7 +748,8 @@ def test_P1_progression_et_comptage(tmp_path):
     assert "comptage : 31 fichiers" in r.stdout
     assert "parcours : 31 / 31 fichiers 100.0 %" in r.stdout
     assert "exif : 30 / 30 médias 100.0 %" in r.stdout
-    assert "empreintes : 30 / 30 médias" in r.stdout and "100.0 %" in r.stdout.split("empreintes")[-1]
+    (ligne,) = [l for l in r.stdout.splitlines() if "empreintes : 30 / 30 médias" in l]
+    assert "100.0 %" in ligne
 
 
 @needs_exif

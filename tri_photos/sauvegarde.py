@@ -868,6 +868,8 @@ def main(argv=None):
     ap.add_argument("--exemples", action="store_true", help="montrer jusqu'à 10 noms de fichiers en cas de problème")
     ap.add_argument("--db", default=P.DB)
     args = ap.parse_args(sys.argv[1:] if argv is None else argv)
+    from . import journal as _J_
+    _J_.demarrer("sauvegarde", getattr(args, "db", None), argv)
     global OPT
     OPT = P.opt_db(args.db)
     with S.Verrou(args.db):

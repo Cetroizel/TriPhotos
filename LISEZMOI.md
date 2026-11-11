@@ -148,7 +148,7 @@ Outils : exiftool OK · adb OK · Pillow OK
   5  Contrôle final
   6  Souvenirs : tirage pour le téléphone
   7  Sauvegarde et ménage : 2ᵉ copie, mise à l'écart des originaux, suppression
-  8  Avancé : annuler, disques, déplacer, vérifier un téléphone, rapport
+  8  Avancé : annuler, disques, déplacer, vérifier un téléphone, rapport, bilan, exports, journaux
   0  Quitter
 
 Conseil : l'essai est fait : regarde-le, puis copie réelle.
@@ -216,6 +216,8 @@ TriPhotos\
     inventaire.db            la base : tout ce qui a été trouvé
     inventaire.db-wal/-shm   fichiers de travail de la base (voir section 16)
     plan.csv                 le plan, fichier par fichier (créé par « trier.py plan »)
+    journaux\                un journal par commande (section 16) : contient des noms de fichiers
+    exports\                 listes pour Excel créées par « trier.py exporter » (section 16)
   copies_telephones\       copies des téléphones (un sous-dossier par téléphone)
   autres_sources\          médias rapportés d'un autre ordinateur (section 15), s'il y a lieu
   manifeste_transfert.tsv  empreintes pour vérifier un transfert (section 15), s'il y a lieu
@@ -271,6 +273,13 @@ Les étapes affichées :
   différentes) et retente les échecs. Il va donc très vite.
 - Plusieurs disques ou dossiers peuvent être scannés **en plusieurs fois** dans la même base :
   chaque endroit est suivi séparément, et scanner l'un ne touche pas aux autres.
+- **Reprendre un scan interrompu** : relancer la même commande. Ajouter `--sans-comptage` évite de
+  recompter (souvent 20 minutes sur de gros disques) : le total du scan précédent des mêmes dossiers
+  sert alors au pourcentage. L'assistant (« Reprendre ») le fait tout seul, réutilise les exclusions
+  du scan précédent **après te les avoir montrées** (tu peux les abandonner), et propose de continuer
+  sans un disque débranché.
+- En fin de scan : un **récapitulatif** (durée de chaque étape) et les **erreurs par cause** ;
+  « rien à lire / rien à calculer » quand une étape n'avait plus rien à faire.
 
 ### Le rapport
 
@@ -1095,6 +1104,71 @@ journal des copies du téléphone (`android_copies2`), sessions d'application (`
 leur journal fichier par fichier (`journal`). Seul le **dernier plan** (`plan`) est remplacé à
 chaque `trier.py plan`, et vidé par `deplacer` (ses chemins ne sont plus valables).
 
+### Comprendre ce qui s'est passé : journal, bilan, exports
+
+**Le journal** : chaque commande écrit un fichier dans `travail\journaux\` (à côté de la base ;
+pour une autre base `--db`, à côté d'elle), nommé `AAAA-MM-JJ_HHMMSS_<commande>.log`. Il contient la
+copie horodatée de l'écran (une ligne de progression n'y figure qu'à son dernier état, avec un point
+d'étape par minute), les erreurs fichier par fichier, l'issue (« terminé », « INTERROMPU », « arrêt :
+… ») et, sur une **erreur inattendue**, la trace Python complète. À l'écran, l'outil n'affiche que la
+cause et le chemin du journal (« détail dans le journal : … »). Les 200 derniers journaux sont gardés.
+Une commande refusée avant d'avoir rien créé (`--db` mal tapée…) n'écrit pas de journal.
+Ouvre-le avec le Bloc-notes ; l'assistant l'ouvre par « Avancé > Ouvrir le dossier des journaux ».
+
+**Le bilan** : l'état de la base, **disque par disque, en nombres**, sans rien modifier :
+
+```powershell
+python trier.py bilan                 # fichiers, médias, métadonnées et empreintes faites / à faire,
+                                      # scans interrompus, erreurs par cause, plan, copies, sauvegardes, ménage
+python trier.py bilan --exemples 5    # + 5 noms de fichiers par cas (écran seulement)
+```
+
+C'est ce qu'il faut coller pour demander de l'aide (pas le journal, qui contient des noms).
+
+**Les exports** : une liste détaillée en CSV, qui s'ouvre directement dans Excel (séparateur `;`,
+accents corrects), dans `travail\exports\` ; jamais d'écrasement (date et heure dans le nom), et un
+export interrompu ne laisse aucun fichier à moitié écrit.
+
+```powershell
+python trier.py exporter erreurs            # erreurs du dernier scan (--tous : tous les scans), avec la cause
+python trier.py exporter scan_restant       # médias encore sans métadonnées / sans empreinte
+python trier.py exporter illisibles         # ce que le plan ne peut pas prendre en compte
+python trier.py exporter a_verifier         # ce que le plan range dans « À vérifier »
+python trier.py exporter exclus             # ce que le plan exclut, et pourquoi
+python trier.py exporter doublons           # chaque copie en trop, avec le fichier gardé
+python trier.py exporter telephone_absents  # contenus d'un téléphone qui n'arriveraient pas
+```
+
+Les listes tirées du plan sont refusées si le plan est périmé (refais-le d'abord). Un nom de fichier
+qui commence par `=`, `+`, `-` ou `@` est précédé d'une apostrophe, pour qu'Excel ne l'exécute pas
+comme une formule.
+
+### Explorer la base (pour aller plus loin)
+
+**DB Browser for SQLite** (sqlitebrowser.org) ouvre `travail\inventaire.db`. Deux règles :
+
+- l'ouvrir **en lecture seule** (« Fichier > Ouvrir une base de données en lecture seule ») ;
+- le **fermer avant de lancer une commande** : une base ouverte ailleurs donne « base occupée par
+  un autre programme ».
+
+Requêtes utiles (onglet « Exécuter le SQL ») :
+
+```sql
+-- médias par nature et état des métadonnées
+SELECT kind, COUNT(*), SUM(exif_json IS NOT NULL) AS meta_ok, SUM(exif_error IS NOT NULL) AS meta_err
+FROM files GROUP BY kind ORDER BY 2 DESC;
+-- les scans
+SELECT id, started, finished, roots FROM runs ORDER BY id;
+-- erreurs du dernier scan, par étape
+SELECT stage, COUNT(*) FROM errors WHERE run = (SELECT MAX(id) FROM runs) GROUP BY stage;
+-- le plan, par action
+SELECT action, COUNT(*), SUM(size) / 1e9 AS Go FROM plan GROUP BY action;
+```
+
+Les tables : `files` (chaque fichier vu), `runs` (scans), `errors`, `plan` / `plan_info`,
+`sessions` / `journal` (copies vers la photothèque), `controles`, `sauvegardes` /
+`sauvegarde_fichiers`, `menage_lots` / `menage_fichiers`, `contenus_confies`, `volumes`, `meta`.
+
 ### Fichiers `-wal` et `-shm`
 
 `travail\inventaire.db-wal` (journal des dernières écritures) et `inventaire.db-shm` (index du
@@ -1156,11 +1230,13 @@ pas sur un autre ordinateur : les chemins de la base y seraient faux.
 - **Que des nombres** : `verifier`, `controle` et `manifeste verifier` (sans `--exemples`),
   `annuler`, `disques`.
 - **Contiennent des noms de dossiers ou des chemins** (pas de noms de photos, mais ton nom de
-  compte, tes dossiers) : `bilan` (dossiers du téléphone, numéro de série), `scan` (dossiers
-  parcourus), `rapport` (dossiers, `…` à la place des noms de fichiers), `plan` et `appliquer`
-  (chemins de la base, de la racine), l'assistant (qui affiche tout cela).
-- **Contiennent des noms de fichiers** : `plan.csv`, `manifeste_transfert.tsv`, toute commande avec
-  `--exemples` (`rapport --exemples` compris), la base elle-même.
+  compte, tes dossiers) : `bilan` (disques et dossiers scannés, exclusions), `telephone bilan`
+  (dossiers du téléphone, numéro de série), `scan` (dossiers parcourus), `rapport` (dossiers, `…` à
+  la place des noms de fichiers), `plan` et `appliquer` (chemins de la base, de la racine),
+  l'assistant (qui affiche tout cela).
+- **Contiennent des noms de fichiers** : `plan.csv`, `manifeste_transfert.tsv`, les **journaux**
+  (`travail\journaux\`), les **exports** (`travail\exports\`), toute commande avec `--exemples`
+  (`rapport --exemples`, `bilan --exemples` compris), la base elle-même.
 - **Position GPS** : retirée de tout le tirage des souvenirs (section 14), sauf `--garder-gps`.
 - Ils restent chez toi ; masque les chemins avant de partager quoi que ce soit.
 
@@ -1230,10 +1306,17 @@ pas sur un autre ordinateur : les chemins de la base y seraient faux.
 | `caractère invisible` dans les règles | Un `\t` ou `\n` entre guillemets doubles : passer en apostrophes |
 | Beaucoup de « disparus » dans le rapport | Normal après un `--exclure` ou un déplacement (voir section 16) |
 | Erreurs « accès refusé » | Normal sur les dossiers système ou d'autres comptes |
-| `Traceback … KeyboardInterrupt` | C'est un Ctrl+C : relancer la même commande |
+| `Traceback … KeyboardInterrupt` / `Interrompu (Ctrl+C)` | C'est un Ctrl+C : relancer la même commande |
+| `Erreur inattendue : … détail dans le journal : …` | La cause est sur l'écran ; le détail (trace complète) est dans le journal indiqué. Colle-moi la cause et `python trier.py bilan`, pas le journal (il contient des noms de fichiers) |
+| `base occupée par un autre programme` | DB Browser (ou une autre fenêtre TriPhotos) a la base ouverte : ferme-le, puis relance |
+| `disque de la base inaccessible` | Le disque qui porte `travail\` a décroché (câble, mise en veille) : rebranche-le, puis relance ; rien n'est perdu |
+| `Cette liste vient du plan : plan PÉRIMÉ` (exporter) | Un scan a eu lieu depuis le plan : `python trier.py plan`, puis relance l'export |
+| `(journal désactivé pour cette commande …)` | Le journal n'a pas pu être écrit (disque plein, droits) : la commande continue normalement |
 | `database is locked` | Deux commandes écrivaient dans la base en même temps : relancer celle qui s'est arrêtée. Rien n'est perdu ; une copie de téléphone reconnaît les fichiers déjà en place. Les scripts attendent désormais jusqu'à 5 minutes leur tour, mais **une commande à la fois** reste la règle. |
 
-Pour consulter la base en détail : **DB Browser for SQLite** (sqlitebrowser.org).
+Pour comprendre ce qui s'est passé : `python trier.py bilan`, les journaux et les exports
+(section 16, « Comprendre ce qui s'est passé »). Pour aller plus loin : DB Browser for SQLite, en
+lecture seule (section 16, « Explorer la base »).
 Par exemple : `SELECT * FROM errors ORDER BY run DESC`.
 
 ---
@@ -1296,6 +1379,11 @@ python trier.py scan "<dossier ou E:\>" [--exclure "<dossier>"]
 python trier.py rapport [--top 30] [--exemples]
 python trier.py deplacer --ancien "<ancien>" --nouveau "<nouveau>"
 python trier.py rattacher                 # Windows réinstallé sur le même PC
+python trier.py scan "<…>" --sans-comptage  # reprise sans recompter (total du scan précédent)
+
+# --- Comprendre ce qui se passe (lecture seule ; journaux : travail\journaux\)
+python trier.py bilan [--exemples 5]
+python trier.py exporter erreurs|scan_restant|illisibles|a_verifier|exclus|doublons|telephone_absents
 
 # --- Téléphone (un seul branché)
 python trier.py telephone scan [--dossier /sdcard/DCIM]

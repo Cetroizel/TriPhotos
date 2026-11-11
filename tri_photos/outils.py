@@ -12,6 +12,7 @@ import shutil
 import argparse
 import importlib
 import subprocess
+from . import socle as _S_
 
 TOOLS = {
     # nom : (à quoi il sert, commande d'installation, instructions manuelles)
@@ -93,6 +94,7 @@ def install(names, confirm=input, run=subprocess.run, out=print):
     return res
 
 
+@_S_.ferme_bases
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -100,6 +102,8 @@ def main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("outil", nargs="*", help="exiftool, adb ou Pillow (par défaut : tous ceux qui manquent)")
     args = ap.parse_args(sys.argv[1:] if argv is None else argv)
+    from . import journal as _J_
+    _J_.demarrer("installer", getattr(args, "db", None), argv)
     by_lower = {k.lower(): k for k in TOOLS}
     bad = [o for o in args.outil if o.lower() not in by_lower]
     if bad:

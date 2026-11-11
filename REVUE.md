@@ -28,6 +28,9 @@ photo de famille**, pas juger le style. Les photos sont irremplaçables : la tol
 | `tri_photos/socle.py` | Garde-fous communs : verrou, époques, identité du PC, marqueurs sur disque, registre des contenus confiés, disques physiques, démarrage Windows |
 | `tri_photos/assistant.py` | Menu pas à pas (appelle les commandes ci-dessus) |
 | `tri_photos/manifeste.py` | Prouver qu'un transfert du dossier vers un autre PC n'a rien abîmé |
+| `tri_photos/journal.py` | Un journal par commande (copie de l'écran, détails, trace des erreurs inattendues) ; jamais bloquant |
+| `tri_photos/bilan.py` | `bilan` : état de la base en nombres, en LECTURE SEULE |
+| `tri_photos/exports.py` | `exporter` : listes CSV pour Excel (lecture seule ; jamais d'écrasement ; anti-formules) |
 | `tri_photos/souvenirs.py` | Tirage de photos allégées pour le téléphone (sorties de l'outil, jamais des sources) |
 | `tri_photos/outils.py` | Installation d'exiftool / adb / Pillow |
 
@@ -134,6 +137,11 @@ Première suite lancée sur le PC perso, depuis le disque familial (`G:`) : `pla
 `os.path.relpath`) dès qu'une source était sur un disque débranché, parce que l'outil tourne depuis un autre
 lecteur que la racine scannée ; corrigé par `inventaire.rel_racine`. Les tests à lien symbolique passent par une
 jonction ou un lien dur (Windows sans « mode développeur » refuse les liens symboliques).
+Journal, bilan, exports et reprise de scan (novembre 2026) : relus de façon hostile (tests `test_journal.py`,
+famille V) — `--db` mal tapée qui créait un journal et un `.lock` dans un dossier qui n'est pas à l'outil,
+Ctrl+C au pire moment qui laissait la sortie de l'écran détournée pour les commandes suivantes de l'assistant,
+journal d'une autre commande montré, base d'un autre PC migrée avant d'être refusée, export partiel laissé
+sur une coupure, exclusions reconduites en silence (désormais montrées, et abandonnables).
 
 ## 7. Limites connues (choix assumés)
 

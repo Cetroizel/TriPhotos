@@ -307,10 +307,12 @@ def test_A14_verifier_nouveaux_ne_relit_que_le_non_prouve(env, capsys, monkeypat
 # ============================================================================= erreurs (refus : rien n'est fait)
 
 def _refused(e, capsys, target, *extra):
-    before = os.path.exists(target) and all_files(target)
+    def vus():                                   # le journal de la commande va à côté de la base (pas la cible)
+        return os.path.exists(target) and [f for f in all_files(target) if not f.startswith("journaux" + os.sep)]
+    before = vus()
     with pytest.raises(SystemExit) as ex:
         B.main([target, "--db", e.db, *extra])
-    assert (os.path.exists(target) and all_files(target)) == before
+    assert vus() == before
     return str(ex.value)
 
 

@@ -1848,6 +1848,8 @@ def main(argv=None):
         x.add_argument("--db", default=P.DB)
         x.add_argument("--exemples", action="store_true", help="montrer jusqu'à 10 noms de fichiers")
     args = ap.parse_args(sys.argv[1:] if argv is None else argv)
+    from . import journal as _J_
+    _J_.demarrer("menage " + args.cmd, getattr(args, "db", None), argv)
     global OPT, REF
     OPT = P.opt_db(args.db)
     REF = None
