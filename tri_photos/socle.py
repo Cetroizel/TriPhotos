@@ -532,12 +532,24 @@ _CLOUD_NAMES = ("onedrive", "google drive", "googledrive", "my drive", "mon driv
 _CLOUD_MARKERS = (".stfolder", ".dropbox", ".dropbox.cache", ".sync", ".SynologyWorkingDirectory", ".nextcloudsync.log")
 
 
+def chemin_saisi(p, nt=None):
+    """Chemin tapé par l'utilisateur, rendu absolu. Sous Windows, « D: » seul désigne le dossier COURANT du
+    lecteur D:, pas sa racine : il est lu comme « D:\\ » (comme le fait déjà scan)."""
+    nt = os.name == "nt" if nt is None else nt
+    if nt:
+        import ntpath
+        if re.fullmatch(r"\s*[A-Za-z]:\s*", p):
+            p = p.strip() + "\\"
+        return ntpath.abspath(p)
+    return os.path.abspath(p)
+
+
 def raison_nuage(path):
     """Raison pour laquelle path est (ou semble) synchronisé avec un service en ligne, sinon None.
     Dans le doute, on répond oui : un fichier « en ligne seulement » n'est pas une copie."""
     p = os.path.abspath(path)
-    for var in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
-        v = os.environ.get(var)
+    for var in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial") if windows_reel() else ():
+        v = os.environ.get(var)                       # en mode test : jamais le vrai OneDrive du PC
         if v and (os.path.normcase(p) + os.sep).startswith(os.path.normcase(os.path.abspath(v)).rstrip("\\/") + os.sep):
             return "dossier OneDrive"
     parts = [x.casefold() for x in re.split(r"[\\/]+", p) if x]

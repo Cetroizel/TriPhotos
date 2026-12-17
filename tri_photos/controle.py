@@ -80,7 +80,7 @@ def _run(args):
     if not rows:
         sys.exit(f"Aucun plan : lance d'abord « {P.CMD} plan », puis applique-le.")
     plan_root = info.get("racine", "")
-    target = os.path.abspath(args.racine) if args.racine else plan_root
+    target = _S_.chemin_saisi(args.racine) if args.racine else plan_root
     trial = C._key(target) != C._key(plan_root)
     if info.get("racine_definie") != "1" and not args.racine:
         sys.exit("La racine n'est pas définie dans regles.toml : rien à contrôler.")

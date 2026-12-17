@@ -121,6 +121,7 @@ def phototheque(db, forced=None):
                     and _k(rac) not in {_k(r) for r in roots}:
                 roots.append(rac)
     if forced:
+        forced = S.chemin_saisi(forced)
         if _k(forced) not in {_k(r) for r in roots}:
             sys.exit(f"« {forced} » n'est pas une photothèque créée par cette base (appliquer réel). Rien n'a été fait.")
         roots = [forced]
@@ -372,7 +373,7 @@ def confirmer_nouvelle(db, cible, args, out=print, inp=None):
 
 def cmd_copier(args, db, out=print, inp=None):
     lib = phototheque(db, args.phototheque)
-    cible = os.path.abspath(args.dossier)
+    cible = S.chemin_saisi(args.dossier)
     sid = valider_cible(db, lib, cible)
     if not sid:
         confirmer_nouvelle(db, cible, args, out, inp)
@@ -652,7 +653,7 @@ def attendre_debranchement(cible, out=print, inp=input, poll=1.0, timeout=600, l
 
 
 def cmd_verifier(args, db, out=print, inp=input, debrancher=attendre_debranchement):
-    cible = os.path.abspath(args.dossier)
+    cible = S.chemin_saisi(args.dossier)
     m = lire_marqueur(cible)
     if not m:
         sys.exit(f"{cible} n'est pas une sauvegarde TriPhotos (marqueur {S.MARQUEUR_SAUVEGARDE} absent). "

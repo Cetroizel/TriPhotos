@@ -1122,3 +1122,17 @@ def test_P15_tirage_de_souvenirs_et_essai_jamais_repris_comme_sources(tmp_path):
     from_essai = [p for p in sqlite3.connect(db).execute("SELECT action, raison FROM plan WHERE src LIKE ?",
                                                           (str(essai) + "%",))]
     assert from_essai and all(a in ("exclu", "doublon") for a, _ in from_essai)
+
+
+def test_echantillon_fonctionne_en_mode_fips(monkeypatch):
+    """Windows en mode FIPS refuse md5 « pour la sécurité » : l'échantillon ne s'en sert que pour trier."""
+    import hashlib
+    vrai = hashlib.md5
+
+    def md5_fips(data=b"", **kw):
+        if kw.get("usedforsecurity", True):
+            raise ValueError("[digital envelope routines] unsupported")
+        return vrai(data, **kw)
+    monkeypatch.setattr(C.hashlib, "md5", md5_fips)
+    rows = [{"categorie": "photos", "date": "2021-01-01", "raison": None, "src": f"/x/{i}.jpg"} for i in range(5)]
+    assert len(C.sample(rows, 2)) == 2

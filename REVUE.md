@@ -147,6 +147,15 @@ création de la base, `socle.verrou_base_creee`) ; `copies_erreurs` listait des 
 reprise ; le bilan montrait des exclusions abandonnées. Accepté : sous Linux/macOS seulement, un export placé
 par lien dur dont le fichier temporaire ne peut pas être retiré est signalé « impossible » alors qu'il est
 complet (aucune perte).
+Relecture indépendante de novembre 2026 (autre modèle, 7 constats, aucun scénario de perte) : un lot du
+ménage préparé puis un disque source passé sous une autre lettre donnait « introuvable dans l'inventaire »
+au lieu de la vraie cause — refus voulu (un lot n'est pas suivi d'une lettre à l'autre), désormais net et
+avant la confirmation, avec la bonne raison (`menage._disque_change`, tests R2b/R2c) ; `D:` tapé sans barre
+lu comme le dossier courant du lecteur dans plusieurs commandes (`socle.chemin_saisi` partout, test de
+garde) ; md5 de l'échantillon refusé en mode FIPS ; variables OneDrive du vrai PC lues pendant les tests.
+Non retenu : remapper les tables du ménage à chaque changement de lettre (le refus est plus sûr) ; le lot
+qui saute un groupe plus grand que la limite (groupes de 3 au plus, limite d'au moins 50) ; le comptage
+`find | wc -l` du téléphone faussé par un retour à la ligne dans un nom (refus sûr) ; les doubles imports.
 
 ## 7. Limites connues (choix assumés)
 

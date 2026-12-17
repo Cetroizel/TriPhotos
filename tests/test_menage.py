@@ -466,6 +466,71 @@ def test_R2_lettre_changee_apres_ecarter_remettre_fonctionne(env, capsys, monkey
     assert snapshot(os.path.join(new, "src")) == before
 
 
+def _sources_sur_leur_disque(env, monkeypatch):
+    """Les sources sur leur propre disque BBBB (la photothèque reste sur AAAA)."""
+    monkeypatch.setenv("TRIPHOTOS_VOLUMES", json.dumps({str(env.tmp): {"serial": "AAAA", "label": "T"},
+                                                        env.src: {"serial": "BBBB", "label": "S"}}))
+
+
+def _lettre_changee(env, monkeypatch):
+    """Le disque des sources (BBBB) revient sous une autre « lettre » ; la photothèque ne bouge pas. L'écartement
+    est d'abord refusé (« plan périmé ») : on refait plan et contrôle, comme indiqué."""
+    new = env.src + "_F"
+    os.rename(env.src, new)
+    monkeypatch.setenv("TRIPHOTOS_VOLUMES", json.dumps({str(env.tmp): {"serial": "AAAA", "label": "T"},
+                                                        new: {"serial": "BBBB", "label": "S"}}))
+    env.src = new
+    plan(env.tmp, env.db, rules(env.tmp, racine=env.lib))          # ce que l'outil demande alors : plan,
+    K.main_args(["--db", env.db, "--complet"])                    # puis contrôle complet
+    return new
+
+
+def test_R2b_lettre_changee_entre_preparer_et_ecarter_refus_net_puis_nouveau_lot(env, capsys, monkeypatch):
+    """Constat de relecture : le lot garde l'ancienne lettre. Refus AVANT toute confirmation, avec la vraie
+    cause (et non « introuvable dans l'inventaire »), rien n'est marqué ; un nouveau preparer règle tout."""
+    _sources_sur_leur_disque(env, monkeypatch)
+    before = files(env)
+    mg(env, capsys, "preparer", "--source", env.src)
+    _lettre_changee(env, monkeypatch)
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("confirmation demandée malgré le refus"))
+    with pytest.raises(SystemExit) as ex:
+        mg(env, capsys, "ecarter", "--lot", "1")
+    msg = str(ex.value)
+    assert "autre lettre" in msg and "Rien n'a été fait" in msg and "menage preparer" in msg
+    assert "introuvable" not in msg
+    assert files(env) == before and not os.path.exists(env.q)
+    assert lot_etat(env, 1) == "PREPARE"
+    assert {et for et, _ in fstates(env).values()} == {"candidat"}           # rien n'est marqué refusé
+    monkeypatch.setattr("builtins.input", lambda *a: "ECARTER 2")
+    out = mg(env, capsys, "preparer", "--source", env.src)
+    assert "Lot 2 préparé" in out and lot_etat(env, 1) == "INVALIDE"
+    hors_q = lambda: {k: v for k, v in files(env).items() if not k.startswith(S.QUARANTAINE)}  # noqa: E731
+    out = mg(env, capsys, "ecarter", "--lot", "2")
+    assert "mis à l'écart                 6" in out and hors_q() == {}
+    mg(env, capsys, "remettre", "--lot", "2")
+    assert hors_q() == before
+
+
+def test_R2c_lettre_changee_pendant_un_ecartement_interrompu_raison_juste(env, capsys, monkeypatch):
+    """Lot déjà commencé (ECARTEMENT) : les fichiers restants sont laissés en place, avec la vraie raison."""
+    _sources_sur_leur_disque(env, monkeypatch)
+    before = files(env)
+    mg(env, capsys, "preparer", "--source", env.src)
+    c = sqlite3.connect(env.db)
+    c.execute("UPDATE menage_lots SET etat='ECARTEMENT' WHERE id=1")
+    c.commit()
+    c.close()
+    _lettre_changee(env, monkeypatch)
+    out = mg(env, capsys, "ecarter", "--lot", "1")
+    assert "disque passé sous une autre lettre depuis la préparation" in out
+    assert "introuvable dans l'inventaire" not in out
+    assert files(env) == before
+    assert {et for et, _ in fstates(env).values()} == {"refuse"}
+    assert lot_etat(env, 1) == "ECARTE"
+    out = mg(env, capsys, "preparer", "--source", env.src)             # et on peut repartir
+    assert "Lot 2 préparé" in out
+
+
 def test_R3_ctrl_c_pendant_un_groupe_le_groupe_va_au_bout(env, capsys, monkeypatch):
     import signal
     d = os.path.join(env.src, "DCIM")

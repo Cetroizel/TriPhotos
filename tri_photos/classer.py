@@ -737,7 +737,7 @@ def sample(rows, per_group):
         groups[(r["categorie"], (r["date"] or "")[:4], bool(r["raison"]))].append(r)
     out = []
     for key in sorted(groups):
-        g = sorted(groups[key], key=lambda r: hashlib.md5(r["src"].encode("utf-8", "replace")).hexdigest())
+        g = sorted(groups[key], key=lambda r: hashlib.md5(r["src"].encode("utf-8", "replace"), usedforsecurity=False).hexdigest())
         out += g[:per_group]
     return out
 
@@ -831,7 +831,7 @@ def cmd_appliquer(args):
     if not rows:
         sys.exit("Aucun plan à appliquer : lance d'abord « trier.py plan ».")
     plan_root = info.get("racine", "")
-    trial_root = os.path.abspath(args.racine) if args.racine else None
+    trial_root = _S_.chemin_saisi(args.racine) if args.racine else None
     if trial_root and info.get("racine_definie") == "1" and _key(trial_root) == _key(plan_root):
         trial_root = None                                  # même racine que le plan : pas un essai
     if trial_root and info.get("racine_definie") == "1" and (_inside(trial_root, plan_root) or _inside(plan_root, trial_root)):

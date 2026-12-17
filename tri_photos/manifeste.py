@@ -158,8 +158,8 @@ def main(argv=None):
     _J_.demarrer("manifeste " + args.action, getattr(args, "db", None), argv)
     try:
         if args.action == "creer":
-            creer(os.path.abspath(args.dossier), args.db)
+            creer(_S_.chemin_saisi(args.dossier), args.db)
         else:
-            verifier(os.path.abspath(args.dossier), args.exemples)
+            verifier(_S_.chemin_saisi(args.dossier), args.exemples)
     except KeyboardInterrupt:
         sys.exit("\nInterrompu : rien n'est faux, relance la même commande.")

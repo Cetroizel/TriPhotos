@@ -283,9 +283,9 @@ def set_time(path, dt):
 
 
 def run(args):
-    root = os.path.abspath(args.phototheque)
-    out = os.path.abspath(args.sortie)
-    etat = os.path.abspath(args.etat) if args.etat else out.rstrip("\\/") + "_etat"
+    root = _S_.chemin_saisi(args.phototheque)
+    out = _S_.chemin_saisi(args.sortie)
+    etat = _S_.chemin_saisi(args.etat) if args.etat else out.rstrip("\\/") + "_etat"
     if not os.path.isdir(root):
         raise Stop("Photothèque introuvable.")
     for other in (out, etat):

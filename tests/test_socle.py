@@ -469,3 +469,43 @@ def test_V5_sans_liens_durs_jamais_d_ecrasement(monkeypatch, tmp_path):
     with pytest.raises(FileExistsError):
         S.deplacer_sans_ecraser(str(tmp_path / "c"), str(tmp_path / "b"))
     assert (tmp_path / "b").read_bytes() == b"A" and (tmp_path / "c").read_bytes() == b"C"
+
+
+# ============================================================================= relecture (Mistral, 26/11)
+
+@pytest.mark.parametrize("saisi, attendu", [
+    ("D:", "D:\\"), ("d:", "d:\\"), (" E: ", "E:\\"), ("D:\\", "D:\\"),
+    ("D:\\Photos", "D:\\Photos"), ("D:\\Photos\\", "D:\\Photos"),
+])
+def test_chemin_saisi_lettre_seule_vaut_la_racine(saisi, attendu):
+    """« D: » seul est le dossier COURANT de D: pour Windows : l'outil le lit comme la racine « D:\\ »."""
+    assert S.chemin_saisi(saisi, nt=True) == attendu
+
+
+def test_chemin_saisi_hors_windows_inchange(tmp_path):
+    assert S.chemin_saisi(str(tmp_path), nt=False) == os.path.abspath(str(tmp_path))
+    assert S.chemin_saisi("D:", nt=False) == os.path.abspath("D:")       # un nom de dossier comme un autre
+
+
+def test_dossiers_saisis_passent_tous_par_chemin_saisi():
+    """Garde-fou : aucune commande ne rend absolu un dossier tapé sans passer par chemin_saisi."""
+    import re
+    motif = re.compile(r"abspath\(args\.(racine|dossier|source|phototheque|sortie|etat|ancien)\b"
+                       r"|abspath\(s\) for s in args\.source")
+    fautifs = []
+    for nom in sorted(os.listdir(os.path.join(BASE, "tri_photos"))):
+        if nom.endswith(".py"):
+            with open(os.path.join(BASE, "tri_photos", nom), encoding="utf-8") as f:
+                fautifs += [f"{nom}:{i}" for i, l in enumerate(f, 1) if motif.search(l)]
+    assert fautifs == []
+
+
+def test_raison_nuage_ignore_le_vrai_onedrive_en_mode_test(tmp_path, monkeypatch):
+    """En mode test, les variables OneDrive du PC qui lance les tests ne comptent pas."""
+    d = tmp_path / "Perso"
+    d.mkdir()
+    for var in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        monkeypatch.setenv(var, str(d))
+    assert not S.windows_reel()
+    assert S.raison_nuage(str(d / "Sauvegarde")) is None
+    assert S.raison_nuage(str(tmp_path / "OneDrive" / "x")) is not None      # le nom, lui, compte toujours

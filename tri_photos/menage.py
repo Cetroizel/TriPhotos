@@ -834,7 +834,7 @@ def _schema(db):
 
 def cmd_preparer(args, db, out=print):
     lib = _photheque_pour(db, args)
-    sources = [os.path.abspath(s) for s in args.source]
+    sources = [S.chemin_saisi(s) for s in args.source]
     for s in sources:
         if not os.path.isdir(s):
             sys.exit(f"Dossier introuvable : {s}. Rien n'a été fait.")
@@ -979,6 +979,13 @@ def cmd_ecarter(args, db, out=print, inp=None):
     out(f"Lot {lid} : {len(media)} photos/vidéos à mettre à l'écart dans « {S.QUARANTAINE} » à la racine de leur "
         "disque. Rien n'est supprimé, et cela ne libère pas encore de place.")
     if lot["etat"] == "PREPARE":
+        series = par_serie()
+        bouges = sorted({(m["monture"], series[m["serie"]]) for m in media
+                         if series.get(m["serie"]) and _k(series[m["serie"]]) != _k(m["monture"])})
+        if bouges:
+            sys.exit("Disque passé sous une autre lettre depuis la préparation ("
+                     + ", ".join(f"{a} → {b}" for a, b in bouges) + f"). Rien n'a été fait. Relance "
+                     f"« {P.CMD} menage preparer{OPT} » avec la nouvelle lettre : le nouveau lot remplacera le lot {lid}.")
         if inp(f"Tape ECARTER {lid} pour confirmer : ").strip() != f"ECARTER {lid}":
             sys.exit("Abandon : rien n'a été fait.")
     db.execute("UPDATE menage_lots SET etat='ECARTEMENT' WHERE id=?", (lid,))
@@ -1031,9 +1038,10 @@ def cmd_ecarter(args, db, out=print, inp=None):
 
 def _orphelin_ok(ctx, f):
     """Compagnon resté derrière (coupure entre la photo et lui) : mêmes vérifications qu'au départ."""
-    mnt, v = V.volume_of(f["src"], ctx.ms)
-    if not v or v["serial"] != f["serie"] or _k(mnt) != _k(f["monture"]):
-        return "disque différent de celui de la préparation"
+    why = _disque_change(ctx, f)
+    if why:
+        return why
+    mnt, _v = V.volume_of(f["src"], ctx.ms)
     if S.protected_ancestor(f["src"]) or ctx.nuage(os.path.dirname(f["src"])) \
             or ctx.logiciel(os.path.dirname(f["src"]), mnt):
         return "dossier protégé, synchronisé ou géré par un logiciel"
@@ -1087,6 +1095,9 @@ def _ecarter_groupe(db, ctx, lot, group, present, sources, out):
     def refuse_all(why, first=None):
         return [(x, _refuser(db, x["id"], why if (first is None or x is first) else
                              "paire : l'autre moitié est gardée")) for x in group]
+    why = _disque_change(ctx, group[0])                # tout le groupe est dans le même dossier, donc le même disque
+    if why:
+        return refuse_all(why)
     try:
         listing = os.listdir(d)
     except OSError:
@@ -1171,17 +1182,28 @@ def _ecarter_groupe(db, ctx, lot, group, present, sources, out):
     return [(m, None) for m in group]
 
 
+def _disque_change(ctx, f):
+    """Raison du refus si le disque de f n'est plus, sous la même lettre, celui de la préparation ; sinon None.
+    Un lot n'est jamais « suivi » d'une lettre à l'autre : il se prépare de nouveau."""
+    mnt, v = V.volume_of(f["src"], ctx.ms)
+    if v and v["serial"] == f["serie"] and _k(mnt) == _k(f["monture"]):
+        return None
+    if par_serie(ctx.ms).get(f["serie"]):
+        return "disque passé sous une autre lettre depuis la préparation"
+    return "disque différent de celui de la préparation"
+
+
 def _verifier_un(db, ctx, lot, m, present, sources):
     """Tout est revérifié juste avant de toucher au fichier. Renvoie (garant,) ou la raison du refus."""
+    why = _disque_change(ctx, m)                       # d'abord : sinon « introuvable » masquerait la vraie cause
+    if why:
+        return why
     row = present.get(os.path.normcase(m["src"]))
     if not row:
         return "introuvable dans l'inventaire"
     why = evaluer_media(ctx, row, sources, {})
     if why:
         return why
-    mnt, v = V.volume_of(m["src"], ctx.ms)
-    if not v or v["serial"] != m["serie"] or _k(mnt) != _k(m["monture"]):
-        return "disque différent de celui de la préparation"
     sha = m["sha"]
     try:
         if B.sha_file(m["src"]) != sha:
@@ -1733,7 +1755,7 @@ def cmd_adopter(args, db, out=print):
 
 
 def _adopter(args, db, out):
-    d = os.path.abspath(args.dossier)
+    d = S.chemin_saisi(args.dossier)
     idx = os.path.join(d, "index.csv")
     parts_d = [x.casefold() for x in d.split(os.sep)]
     if not os.path.isfile(idx) or not re.match(r"^l\d+$", os.path.basename(d).casefold()) \

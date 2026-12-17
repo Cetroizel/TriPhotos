@@ -1236,7 +1236,7 @@ def _swap(path, old, new):
 def cmd_deplacer(args):
     """Après avoir déplacé des dossiers à la main : met à jour les chemins dans la base, au lieu de
     tout rescanner. Ne touche à AUCUN fichier."""
-    old = os.path.abspath(args.ancien)
+    old = S.chemin_saisi(args.ancien)
     new = normalize_root(args.nouveau)
     if not os.path.isdir(new):
         sys.exit(f"Nouveau dossier introuvable : {args.nouveau}")

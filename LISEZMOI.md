@@ -229,6 +229,9 @@ le dossier de l'outil**, quel que soit le dossier courant de PowerShell. `--db`,
 `--csv` et `--dest` restent possibles pour utiliser un autre emplacement (un chemin relatif
 y est lu depuis le dossier courant). La première fois, l'outil affiche « Nouvelle base créée ».
 
+**Une lettre seule désigne la racine du disque** : dans toutes les commandes, `D:` est lu comme
+`D:\` (pour Windows, `D:` sans barre serait le dossier courant du lecteur D:, pas sa racine).
+
 **Une seule base par ordinateur** : le PC, les disques et les téléphones s'y cumulent.
 
 ---
@@ -421,6 +424,7 @@ disque à son **numéro de série de volume**, noté à chaque scan, copie et ap
 | Disque retrouvé, mais ses fichiers connus n'y sont **pas** (échantillon de 30 fichiers, taille et date) | **Rien n'est modifié** ; un message propose `deplacer` si c'est bien lui. |
 | Même numéro sous **deux lettres** (disque cloné, lecteur virtuel `subst`) | Rien n'est modifié ; message. N'en brancher qu'un. |
 | Un chemin d'arrivée existe déjà dans la base | **Tout est annulé**, rien n'est écrasé ; message. |
+| Disque d'une source passé sous une autre lettre **après `menage preparer`** | Le lot n'est pas « suivi » : `ecarter` le refuse avant de demander la confirmation (« Disque passé sous une autre lettre depuis la préparation », rien n'est fait). Refaire `plan`, `controle --complet`, puis `menage preparer` : le nouveau lot remplace l'ancien. Si le lot était déjà commencé, les fichiers restants sont laissés en place avec cette raison ; ceux déjà écartés se remettent normalement. |
 
 Conseils :
 - avant `appliquer`, **brancher tous les disques** qui contiennent des sources. Si un disque
@@ -810,7 +814,8 @@ python trier.py menage etat                              # lots, anomalies, ce q
 copié ni supprimé, rien n'est écrasé : cela **ne libère pas encore de place**. Juste avant, pour chaque
 fichier, l'outil relit : l'original, sa copie dans la photothèque, et sa copie dans la sauvegarde —
 les trois doivent avoir exactement la même empreinte. Un fichier modifié, déplacé, ou dont une
-copie manque reste à sa place (la raison est comptée).
+copie manque reste à sa place (la raison est comptée). Le disque doit aussi être sous la **même
+lettre** qu'à la préparation (sinon : refaire `preparer`, voir section 7).
 
 Le premier lot est limité à **50** photos/vidéos (`--max N` ensuite). Ctrl+C à tout moment : chaque
 fichier est soit à sa place, soit à l'écart ; relancer la même commande termine, et `remettre` défait.
