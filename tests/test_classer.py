@@ -34,11 +34,12 @@ def jpeg(path, color=(120, 80, 40), mtime=None, **exif):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if exif:                                  # nom ASCII pour exiftool (Windows), puis déplacé
         import tempfile
-        tmp = os.path.join(tempfile.mkdtemp(), "x.jpg")
-        Image.new("RGB", (32, 24), color).save(tmp, "JPEG")
-        subprocess.run(["exiftool", "-q", "-overwrite_original", *[f"-{k}={v}" for k, v in exif.items()],
-                        tmp], check=True)
-        shutil.move(tmp, str(path))
+        with tempfile.TemporaryDirectory() as d:  # effacé même si exiftool échoue : pas de photo laissée dans Temp
+            tmp = os.path.join(d, "x.jpg")
+            Image.new("RGB", (32, 24), color).save(tmp, "JPEG")
+            subprocess.run(["exiftool", "-q", "-overwrite_original", *[f"-{k}={v}" for k, v in exif.items()],
+                            tmp], check=True)
+            shutil.move(tmp, str(path))
     else:
         Image.new("RGB", (32, 24), color).save(path, "JPEG")
     if mtime:

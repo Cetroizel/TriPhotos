@@ -333,6 +333,11 @@ Ne le partage pas tel quel (tes dossiers et ton nom de compte y figurent).
   - les **caches régénérables** reconnus par la fin de leur chemin : `AppData\Local\uv` (paquets
     Python d'uv : des dizaines de milliers de liens durs) et `.cache\huggingface` (modèles d'IA). Un
     dossier « uv » ou « huggingface » rangé ailleurs reste parcouru ;
+  - le **dossier temporaire des tests de l'outil** : tout dossier dont le nom commence par `pytest-of-`
+    (casse indifférente) et qui est **directement** dans `AppData\Local\Temp` (pytest y crée de fausses photos d'appareil
+    et des jonctions à chaque lancement des tests). Le reste de `Temp` reste parcouru (pièces jointes
+    ouvertes, exports d'applications : il peut y avoir de vraies photos), ainsi qu'un dossier
+    `pytest-of-…` rangé ailleurs ;
   - les **fichiers système** `pagefile.sys`, `hiberfil.sys`, `swapfile.sys`, `DumpStack.log(.tmp)`, et
     le dossier `$SysReset` : toujours verrouillés, ils revenaient en « illisible » à chaque scan.
 
@@ -340,7 +345,10 @@ Ne le partage pas tel quel (tes dossiers et ton nom de compte y figurent).
   été inventoriés par un scan plus ancien, leurs médias sortent du plan : le scan l'annonce par une
   ligne « ⓘ N média(s) vu(s) lors d'un scan précédent sont dans un dossier désormais sauté » (un
   nombre, sans nom), et ils **restent comptés en « disparus »** dans le bilan et le rapport. C'est
-  normal : rien n'est touché sur le disque.
+  normal : rien n'est touché sur le disque. La ligne n'apparaît qu'au scan où ils sortent du plan, pas aux
+  suivants. Pour qu'ils sortent, il faut rescanner **la même racine** (par exemple `C:\` si c'est `C:\` qui
+  les avait inventoriés), **jusqu'au bout** : un scan d'un sous-dossier seulement, ou un scan interrompu,
+  ne les retire pas du plan.
 - **Dossier déplacé à la main** : voir `deplacer` en section 16.
 
 ---

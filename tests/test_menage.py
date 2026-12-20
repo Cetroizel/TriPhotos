@@ -9,6 +9,8 @@ import sqlite3
 import subprocess
 import argparse
 import hashlib
+import time
+import warnings
 
 import pytest
 
@@ -27,6 +29,19 @@ from test_classer import _setup_lib, app, jpeg, scan, plan, rules, annuler_reel 
 
 def sha(p):
     return hashlib.sha256(open(p, "rb").read()).hexdigest()
+
+
+def renommer(src, dst, essais=10, pause=0.5):
+    """os.rename d'un dossier, retenté si Windows le refuse (WinError 5) : un antivirus ou l'indexation peut
+    tenir un fichier neuf ouvert un instant. Un blocage qui dure fait toujours échouer le test."""
+    for i in range(essais):
+        try:
+            return os.rename(src, dst)
+        except PermissionError as e:
+            if i == essais - 1:
+                raise
+            warnings.warn(f"renommage refusé ({e}), nouvel essai {i + 2}/{essais}")   # visible s'il revient souvent
+            time.sleep(pause)
 
 
 def snapshot(d):
@@ -457,7 +472,7 @@ def test_R2_lettre_changee_apres_ecarter_remettre_fonctionne(env, capsys, monkey
     mg(env, capsys, "preparer", "--source", env.src)
     mg(env, capsys, "ecarter", "--lot", "1")
     new = str(env.tmp) + "_F"
-    os.rename(env.tmp, new)
+    renommer(env.tmp, new)
     monkeypatch.setenv("TRIPHOTOS_VOLUMES", json.dumps({new: {"serial": "AAAA", "label": "T"}}))
     monkeypatch.setenv("TRIPHOTOS_DISQUES", json.dumps({new: "d1", os.path.join(new, "D2"): "d2"}))
     env.db = env.db.replace(str(env.tmp), new)
@@ -476,7 +491,7 @@ def _lettre_changee(env, monkeypatch):
     """Le disque des sources (BBBB) revient sous une autre « lettre » ; la photothèque ne bouge pas. L'écartement
     est d'abord refusé (« plan périmé ») : on refait plan et contrôle, comme indiqué."""
     new = env.src + "_F"
-    os.rename(env.src, new)
+    renommer(env.src, new)
     monkeypatch.setenv("TRIPHOTOS_VOLUMES", json.dumps({str(env.tmp): {"serial": "AAAA", "label": "T"},
                                                         new: {"serial": "BBBB", "label": "S"}}))
     env.src = new
@@ -1236,3 +1251,22 @@ def test_V12_annuler_dans_une_sauvegarde_refuse(env, capsys):
     with pytest.raises(SystemExit) as ex:
         annuler_reel(["annuler", "--db", env.db, "--session", "1"])
     assert "sauvegarde" in str(ex.value)
+
+
+def test_renommer_retente_un_refus_passager_puis_abandonne(tmp_path, monkeypatch):
+    """L'aide des tests : un refus passager est retenté ; un refus qui dure remonte (pas de faux succès)."""
+    (tmp_path / "a").mkdir()
+    vrai, refus = os.rename, [2]
+
+    def rename_capricieux(s, d):
+        if refus[0]:
+            refus[0] -= 1
+            raise PermissionError(5, "Accès refusé")
+        return vrai(s, d)
+    monkeypatch.setattr(os, "rename", rename_capricieux)
+    renommer(tmp_path / "a", tmp_path / "b", pause=0)
+    assert (tmp_path / "b").is_dir() and refus[0] == 0
+    refus[0] = 99
+    with pytest.raises(PermissionError):
+        renommer(tmp_path / "b", tmp_path / "c", essais=3, pause=0)
+    assert refus[0] == 96 and (tmp_path / "b").is_dir()

@@ -56,6 +56,9 @@ SKIP_FILES = {"pagefile.sys", "hiberfil.sys", "swapfile.sys", "dumpstack.log", "
 # Caches régénérables, reconnus par la FIN de leur chemin (un dossier « uv » ou « huggingface » ailleurs
 # reste parcouru) : paquets Python d'uv (des dizaines de milliers de liens durs), modèles Hugging Face.
 SKIP_SUFFIXES = (("appdata", "local", "uv"), (".cache", "huggingface"))
+# Dossiers temporaires des tests de l'outil (pytest), reconnus par leur nom ET leur parent : jamais des photos,
+# mais pleins de fausses photos d'appareil et de jonctions. Le reste de Temp reste parcouru.
+SKIP_PREFIXES = ((("appdata", "local", "temp"), "pytest-of-"),)
 JUNK_NAMES = {"thumbs.db", "desktop.ini", ".ds_store", "ehthumbs.db", "picasa.ini", ".picasa.ini"}
 
 PHOTO_EXT = {".jpg", ".jpeg", ".jpe", ".jfif", ".heic", ".heif", ".hif", ".tif", ".tiff", ".mpo"}
@@ -662,9 +665,13 @@ def _short(path, n=60):
 
 
 def _cache_regenerable(full):
-    """Vrai si le chemin se termine par un des SKIP_SUFFIXES (casse et séparateurs indifférents)."""
+    """Vrai si le chemin se termine par un des SKIP_SUFFIXES, ou si son dernier nom commence par le préfixe
+    d'un SKIP_PREFIXES sous le parent attendu (casse et séparateurs indifférents)."""
     parts = [c for c in re.split(r"[\\/]+", full.lower()) if c]
-    return any(tuple(parts[-len(suf):]) == suf for suf in SKIP_SUFFIXES)
+    if any(tuple(parts[-len(suf):]) == suf for suf in SKIP_SUFFIXES):
+        return True
+    return bool(parts) and any(parts[-1].startswith(pre) and tuple(parts[-1 - len(parent):-1]) == parent
+                               for parent, pre in SKIP_PREFIXES)
 
 
 def _travail_outil():
@@ -737,12 +744,15 @@ def count_files(roots, excludes, db_path=None):
 
 def _dans_un_dossier_saute(path, root):
     """Vrai si un dossier entre la racine (exclue : une racine donnée est toujours parcourue) et path est
-    sauté d'office (travail\\ de l'outil, cache, $SysReset), ou si c'est un fichier système. Mêmes règles
-    que prune / fichiers_parcourus, appliquées après coup."""
+    sauté d'office (travail\\ de l'outil, cache, dossier des tests, $SysReset), ou si c'est un fichier système.
+    Mêmes règles que prune / fichiers_parcourus, appliquées après coup. Faux si path n'est pas SOUS la racine
+    (on ne juge jamais les dossiers au-dessus d'elle)."""
+    racine = os.path.normcase(root.rstrip("\\/"))
+    if not os.path.normcase(path).startswith(racine + os.sep):
+        return False
     if os.path.basename(path).lower() in SKIP_FILES:
         return True
     travail = _travail_outil()
-    racine = os.path.normcase(root.rstrip("\\/"))
     d = os.path.dirname(path)
     while True:
         parent = os.path.dirname(d)
@@ -754,14 +764,20 @@ def _dans_un_dossier_saute(path, root):
 
 
 def medias_desormais_sautes(db, run, roots):
-    """Médias de ces racines vus par un scan antérieur mais pas par celui-ci, situés dans un dossier sauté
-    d'office : un nombre, sans aucun nom (tolérance zéro : rien ne sort du plan en silence)."""
+    """Médias de ces racines encore présents d'après le dernier scan TERMINÉ (present_rows), mais pas revus par
+    celui-ci car situés dans un dossier sauté d'office : ceux qui sortent du plan MAINTENANT. Un nombre, sans
+    aucun nom (tolérance zéro : rien ne sort du plan en silence). Ceux déjà sortis à un scan précédent ne sont
+    pas recomptés : la ligne ⓘ ne revient pas à chaque scan."""
+    dernier = {}                                  # dernier scan terminé de chaque racine, avant celui-ci
+    for r in db.execute("SELECT id, roots FROM runs WHERE finished IS NOT NULL AND id<? ORDER BY id", (run,)):
+        for root in json.loads(r["roots"]):
+            dernier[root] = r["id"]
     n = 0
     marks = ",".join("?" * len(roots))
     kinds = sorted(MEDIA_KINDS | {TO_IDENTIFY})
-    for path, root in db.execute(f"SELECT path, root FROM files WHERE root IN ({marks}) AND seen_run<? "
-                              f"AND kind IN ({','.join('?' * len(kinds))})", (*roots, run, *kinds)):
-        if _dans_un_dossier_saute(path, root):
+    for path, root, vu in db.execute(f"SELECT path, root, seen_run FROM files WHERE root IN ({marks}) AND seen_run<? "
+                                     f"AND kind IN ({','.join('?' * len(kinds))})", (*roots, run, *kinds)):
+        if vu >= dernier.get(root, 0) and _dans_un_dossier_saute(path, root):
             n += 1
     return n
 
@@ -1077,7 +1093,7 @@ def cmd_scan(args):
         n_saute = medias_desormais_sautes(db, run, roots)
         if n_saute:
             print(f"  ⓘ {n_saute} média(s) vu(s) lors d'un scan précédent sont dans un dossier désormais sauté "
-                  "(travail\\ de l'outil, cache régénérable, dossier système) : ils sortent du plan, rien n'est "
+                  "(travail\\ de l'outil, cache régénérable, dossier des tests, dossier système) : ils sortent du plan, rien n'est "
                   "touché sur le disque (LISEZMOI, section 5, « Cas particuliers »).")
         durees.append((etape, time.time() - t))
         etape, t = "métadonnées", time.time()

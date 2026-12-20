@@ -36,11 +36,12 @@ def jpeg(path, color=(120, 80, 40), size=(64, 48), **exif):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if exif:                                  # écrit sous un nom ASCII puis déplacé : exiftool sous Windows lit
         import tempfile                       # mal un nom accentué en argument (le produit, lui, passe par -@)
-        tmp = os.path.join(tempfile.mkdtemp(), "x.jpg")
-        Image.new("RGB", size, color).save(tmp, "JPEG")
-        args = [f"-{k}={v}" for k, v in exif.items()]
-        subprocess.run(["exiftool", "-q", "-overwrite_original", *args, tmp], check=True)
-        shutil.move(tmp, str(path))
+        with tempfile.TemporaryDirectory() as d:  # effacé même si exiftool échoue : pas de photo laissée dans Temp
+            tmp = os.path.join(d, "x.jpg")
+            Image.new("RGB", size, color).save(tmp, "JPEG")
+            args = [f"-{k}={v}" for k, v in exif.items()]
+            subprocess.run(["exiftool", "-q", "-overwrite_original", *args, tmp], check=True)
+            shutil.move(tmp, str(path))
     else:
         Image.new("RGB", size, color).save(path, "JPEG")
     return path
@@ -937,4 +938,131 @@ def test_Z_N5_medias_desormais_sautes_comptes_sans_nom(tmp_path, monkeypatch, ca
     racine_cache = str(src / "AppData" / "Local" / "uv")                # racine donnée : toujours parcourue
     db.execute("UPDATE files SET root=?, seen_run=1 WHERE name='icone.jpg'", (racine_cache,))
     assert I.medias_desormais_sautes(db, 2, [racine_cache]) == 0
+    db.close()
+
+
+def test_Z_N6_dossier_temporaire_des_tests_jamais_parcouru(tmp_path):
+    """AppData\\Local\\Temp\\pytest-of-… : fausses photos d'appareil et jonctions des tests, jamais parcourues ;
+    le reste de Temp, et un « pytest-of-… » rangé ailleurs, restent parcourus."""
+    src = tmp_path / "C"
+    jpg = b"\xff\xd8\xff" + b"0" * 64
+    for chemin in ["Users/cyril/AppData/Local/Temp/pytest-of-cyril/pytest-5/test_x0/src/DCIM/IMG_A.jpg",
+                   "Users/cyril/APPDATA/local/TEMP/PYTEST-OF-Cyril/pytest-6/b.jpg",
+                   "Windows.old/Users/cyril/AppData/Local/Temp/pytest-of-cyril/c.jpg"]:
+        raw_bytes(str(src / chemin), jpg)
+    gardes = {"Users/cyril/AppData/Local/Temp/WhatsApp/d.jpg",          # le reste de Temp : parcouru
+              "Users/cyril/AppData/Local/Temp/e.jpg",
+              "Users/cyril/AppData/Local/Temp/pytest-ofx/f.jpg",         # préfixe incomplet
+              "Users/cyril/AppData/Local/Temp/mon-pytest-of-cyril/g.jpg",  # le nom ne COMMENCE pas par le préfixe
+              "Users/cyril/Documents/pytest-of-cyril/h.jpg",             # pas sous AppData\Local\Temp
+              "Users/cyril/AppData/Local/pytest-of-cyril/i.jpg",         # sous Local, pas sous Temp
+              "Users/cyril/AppData/Local/Temp/sous/pytest-of-cyril/j.jpg",  # pas DIRECTEMENT sous Temp
+              "Users/cyril/Jeux/Local/Temp/pytest-of-cyril/k.jpg"}        # Local\Temp hors de AppData
+    for g in gardes:
+        raw_bytes(str(src / g), jpg)
+    fichiers, errs = _parcours([src], tmp_path / "i.db")
+    assert fichiers == gardes
+    assert not errs
+    assert I.count_files([str(src)], frozenset()) == len(gardes)
+
+
+def test_Z_E2_racine_dans_le_dossier_des_tests_explicitement_demandee(tmp_path):
+    """Racine donnée dans (ou égale à) un dossier pytest-of-… : parcourue, comme toute racine explicite."""
+    racine = tmp_path / "AppData" / "Local" / "Temp" / "pytest-of-cyril"
+    raw_bytes(str(racine / "pytest-5" / "x.jpg"), b"\xff\xd8\xff" + b"0" * 64)
+    fichiers, _ = _parcours([racine], tmp_path / "i.db")
+    assert fichiers == {"pytest-5/x.jpg"}
+
+
+def test_Z_N7_medias_du_dossier_des_tests_annonces(tmp_path, monkeypatch):
+    """Fausses photos des tests inventoriées par un scan d'avant : elles sortent du plan, comptées (un nombre)."""
+    src = tmp_path / "C"
+    jpg = b"\xff\xd8\xff" + b"0" * 64
+    raw_bytes(str(src / "Users" / "c" / "AppData" / "Local" / "Temp" / "pytest-of-c" / "p1" / "IMG_A.jpg"), jpg)
+    raw_bytes(str(src / "Users" / "c" / "AppData" / "Local" / "Temp" / "pytest-of-c" / "p1" / "IMG_B.jpg"), jpg)
+    raw_bytes(str(src / "Users" / "c" / "AppData" / "Local" / "Temp" / "WhatsApp" / "vraie.jpg"), jpg)
+    db_path = str(tmp_path / "i.db")
+    db = I.open_db(db_path)
+    monkeypatch.setattr(I, "SKIP_PREFIXES", ())             # comportement d'avant : le dossier des tests est parcouru
+    I.walk(db, 1, [str(src)], db_path)
+    monkeypatch.undo()
+    assert db.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 3
+    I.walk(db, 2, [str(src)], db_path)
+    assert I.medias_desormais_sautes(db, 2, [str(src)]) == 2          # vraie.jpg revue : pas comptée
+    for run in (1, 2):                                       # deux scans TERMINÉS de la même racine
+        db.execute("INSERT INTO runs (id, started, roots, finished) VALUES (?, 'x', ?, 'y')",
+                   (run, json.dumps([str(src)])))
+    present, gone = I.present_rows(db)
+    assert {os.path.basename(r["path"]) for r in present} == {"vraie.jpg"}
+    assert {os.path.basename(r["path"]) for r in gone} == {"IMG_A.jpg", "IMG_B.jpg"}
+    db.close()
+
+
+@pytest.mark.parametrize("chemin, saute", [
+    (r"C:\Users\c\AppData\Local\Temp\pytest-of-cyril", True),
+    (r"\\?\C:\Users\c\AppData\Local\Temp\pytest-of-cyril", True),
+    (r"\\nas\partage\Users\c\APPDATA\LOCAL\TEMP\Pytest-Of-C", True),
+    (r"D:\Windows.old\Users\c\AppData\Local\Temp\pytest-of-c\\", True),
+    ("C:/Users/c/AppData/Local/Temp/pytest-of-c", True),
+    (r"C:\Users\c\AppData\Local\Temp", False),
+    (r"C:\Users\c\AppData\Local\Temp\pytest-ofc", False),
+    (r"C:\Users\c\AppData\Local\Temp\2\pytest-of-c", False),          # session Bureau à distance : non couvert
+    (r"C:\Windows\Temp\pytest-of-c", False),
+    (r"C:\Users\c\AppData\Local\Temp\pytest-of-c\pytest-5", False),   # sous-dossier : jugé par son parent
+])
+def test_Z_N8_regle_sur_des_chemins_windows(chemin, saute):
+    """La règle par nom, sur des chaînes de chemins Windows (sans système de fichiers : vaut sous Windows et Linux)."""
+    assert I._cache_regenerable(chemin) is saute
+
+
+def test_Z_A3_chemin_hors_de_la_racine_jamais_juge_saute(tmp_path):
+    """Un chemin qui n'est pas sous la racine : on ne juge pas les dossiers au-dessus de la racine (relecture m4)."""
+    p = os.path.join(str(tmp_path), "AppData", "Local", "Temp", "pytest-of-c", "p", "x.jpg")
+    assert I._dans_un_dossier_saute(p, str(tmp_path / "C")) is False
+    assert I._dans_un_dossier_saute(p, str(tmp_path)) is True
+    assert I._dans_un_dossier_saute(p, str(tmp_path / "App")) is False    # « App » préfixe de « AppData » : pas un parent
+
+
+@needs_exif
+def test_Z_N9_ligne_i_affichee_une_seule_fois(tmp_path, monkeypatch, capsys):
+    """Le scan annonce les fausses photos des tests qui sortent du plan (ⓘ 2), puis ne les recompte plus."""
+    src = tmp_path / "C"
+    tests = src / "Users" / "c" / "AppData" / "Local" / "Temp" / "pytest-of-c" / "p1"
+    jpeg(str(tests / "IMG_A.jpg"))
+    jpeg(str(tests / "IMG_B.jpg"))
+    jpeg(str(src / "Users" / "c" / "Pictures" / "vraie.jpg"))
+    db = str(tmp_path / "base" / "i.db")
+    monkeypatch.setattr(I, "SKIP_PREFIXES", ())             # comportement d'avant : le dossier des tests est parcouru
+    I.main_args(["scan", str(src), "--db", db, "--no-hash", "--sans-comptage"])
+    monkeypatch.undo()
+    capsys.readouterr()
+    I.main_args(["scan", str(src), "--db", db, "--no-hash", "--sans-comptage"])
+    out = capsys.readouterr().out
+    assert "ⓘ 2 média(s)" in out and "dossier des tests" in out
+    I.main_args(["scan", str(src), "--db", db, "--no-hash", "--sans-comptage"])
+    assert "ⓘ" not in capsys.readouterr().out                # déjà sorties du plan : pas de nouvelle annonce
+    con = I.open_db(db)
+    present, gone = I.present_rows(con)
+    assert {os.path.basename(r["path"]) for r in present} == {"vraie.jpg"}
+    con.close()
+
+
+def test_Z_E3_scan_interrompu_entre_deux_ne_cache_pas_la_sortie(tmp_path, monkeypatch):
+    """Scan 1 terminé (fausses photos vues), scan 2 interrompu, scan 3 terminé : les fausses photos sortent du
+    plan au scan 3 et y sont annoncées (le scan interrompu ne compte pas comme « dernier scan terminé »)."""
+    src = tmp_path / "C"
+    jpg = b"\xff\xd8\xff" + b"0" * 64
+    raw_bytes(str(src / "AppData" / "Local" / "Temp" / "pytest-of-c" / "a.jpg"), jpg)
+    raw_bytes(str(src / "AppData" / "Local" / "Temp" / "pytest-of-c" / "b.jpg"), jpg)
+    db_path = str(tmp_path / "i.db")
+    db = I.open_db(db_path)
+    racines = json.dumps([str(src)])
+    monkeypatch.setattr(I, "SKIP_PREFIXES", ())
+    I.walk(db, 1, [str(src)], db_path)
+    monkeypatch.undo()
+    db.execute("INSERT INTO runs (id, started, roots, finished) VALUES (1, 'x', ?, 'y')", (racines,))
+    db.execute("INSERT INTO runs (id, started, roots, finished) VALUES (2, 'x', ?, NULL)", (racines,))
+    db.execute("INSERT INTO runs (id, started, roots, finished) VALUES (3, 'x', ?, NULL)", (racines,))
+    I.walk(db, 3, [str(src)], db_path)
+    assert I.medias_desormais_sautes(db, 3, [str(src)]) == 2
     db.close()
