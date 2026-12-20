@@ -13,6 +13,8 @@ Sans argument : assistant pas à pas (menu qui propose l'étape suivante). Avec 
     python trier.py plan                                calcule le plan (rien n'est copié)
     python trier.py appliquer [--echantillon N --racine <dossier d'essai>]
     python trier.py annuler --session N | --toutes
+    python trier.py retirer --source <dossier> [--appliquer]   copies venues d'un dossier exclu après coup :
+                                                        mises à l'écart (réversible : --remettre <dossier>)
     python trier.py controle [--complet]                contrôle final : tout est dans la photothèque, intact
   Outils
     python trier.py installer                           installe exiftool, adb, Pillow s'ils manquent
@@ -47,7 +49,7 @@ if sys.version_info < (3, 11):
 
 GROUPES = {
     "scan": "inventaire", "rapport": "inventaire", "deplacer": "inventaire", "rattacher": "inventaire",
-    "plan": "classer", "appliquer": "classer", "annuler": "classer",
+    "plan": "classer", "appliquer": "classer", "annuler": "classer", "retirer": "classer",
     "telephone": "telephone", "souvenirs": "souvenirs", "disques": "volumes",
     "controle": "controle",
     "installer": "outils",

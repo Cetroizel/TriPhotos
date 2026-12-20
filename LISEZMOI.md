@@ -694,6 +694,50 @@ fichiers créés par la session :
 Les dossiers devenus vides sont retirés, sans jamais remonter au-dessus de la racine. Si une
 suppression échoue (fichier verrouillé), la session reste annulable : il suffit de relancer.
 
+### Retirer les copies d'un dossier exclu après coup (`retirer`)
+
+Cas typique : un dossier (par exemple « Projets vidéo ») a été copié dans la photothèque avant d'être
+ajouté à `exclure_dossiers`. Annuler toute la session retirerait aussi tout le reste ; `retirer` ne
+touche **que** les copies venues de ce dossier.
+
+```powershell
+python trier.py retirer --source "E:\Images\Projets vidéo"               # simulation : rien ne bouge
+python trier.py retirer --source "E:\Images\Projets vidéo" --appliquer   # mise à l'écart
+python trier.py retirer --remettre "<dossier travail\retires_…>"          # tout remettre en place
+```
+
+`--source` est répétable, et chaque dossier doit **déjà** figurer dans `exclure_dossiers` de tes règles
+(sinon refus : le plan suivant les recopierait, et un `--source` mal choisi retirerait de vraies photos).
+Une copie n'est mise à l'écart que si :
+
+- elle a été **créée** par une copie **réelle** (session non annulée) depuis l'un de ces dossiers ; les
+  essais ne sont ni touchés ni bloquants ;
+- **aucune source gardée** ne compte dessus (une autre source qui l'a trouvée « déjà présente ») ;
+- elle n'était pas **en cours** de copie lors d'un arrêt brutal ;
+- son contenu n'a pas été **confié** par le ménage ;
+- elle est **intacte** (même taille et même empreinte qu'à la copie) : une copie retouchée depuis,
+  illisible ou déjà absente est laissée telle quelle et comptée à part.
+
+La simulation relit l'empreinte de chaque copie (une barre de progression s'affiche) : sur des vidéos,
+compte du temps.
+
+Rien n'est supprimé : les copies sont **déplacées** dans `travail\retires_<date>_a_supprimer_apres_le_<date+7>\`
+(sur le même disque, sinon refus ; un sous-dossier `P1`, `P2`… par photothèque ; jamais d'écrasement), avec un
+`manifeste.csv` écrit **avant** chaque déplacement. Le journal de la copie est mis à jour fichier par
+fichier (statuts `retire` / `retire_dp`) : un arrêt en plein milieu laisse un état cohérent, et
+`--remettre` restaure chaque ligne dans son état d'avant. Le scan ne parcourt jamais `travail\`. Les dossiers
+de la photothèque devenus vides sont retirés (`--remettre` les recrée). Les sources ne bougent jamais. Le
+disque de la photothèque est identifié avant (numéro de série et marqueur), pour retirer comme pour
+remettre ; une photothèque située **dans** un dossier `--source` est refusée, et `--remettre` refuse une
+photothèque dont la session a été annulée depuis.
+
+Les copies retirées sont aussitôt comptées « disparues » dans la base, et le plan devient **périmé**. Ensuite :
+**rescanne le disque de la photothèque (même racine que d'habitude, par exemple `E:\`), refais le plan,
+reprends la copie, puis `controle --complet`**. Un doublon de ces copies trouvé dans une source gardée (par
+exemple la même image dans une sauvegarde de téléphone) redevient alors « à classer » et est recopié à sa
+date : c'est voulu. Quand le contrôle est COMPLET et au bout de 7 jours, supprime toi-même le dossier
+`retires_…`. Une sauvegarde faite **avant** le retrait garde ces copies (la sauvegarde n'efface jamais rien).
+
 ---
 
 ## 11. Contrôle final (avant tout ménage)
@@ -1456,6 +1500,8 @@ python trier.py plan
 python trier.py appliquer --echantillon 5 --racine "<dossier d'essai>"
 python trier.py appliquer [--annee 2021] [--forcer]
 python trier.py annuler [--session N | --toutes] [--oui]   # --oui : essais seulement ; une copie réelle demande ANNULER
+python trier.py retirer --source "<dossier exclu après coup>" [--appliquer]   # sans --appliquer : simulation
+python trier.py retirer --remettre "<dossier travail\retires_…>"
 python trier.py controle [--complet] [--racine "<essai>"] [--exemples 5]
 
 # --- Souvenirs pour le téléphone

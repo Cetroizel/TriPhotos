@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 from datetime import datetime
 
+from collections import Counter
 import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1137,3 +1138,363 @@ def test_echantillon_fonctionne_en_mode_fips(monkeypatch):
     monkeypatch.setattr(C.hashlib, "md5", md5_fips)
     rows = [{"categorie": "photos", "date": "2021-01-01", "raison": None, "src": f"/x/{i}.jpg"} for i in range(5)]
     assert len(C.sample(rows, 2)) == 2
+
+
+# ============================================================================= retirer (dossier exclu après coup)
+
+def _setup_retrait(tmp_path, monkeypatch):
+    """Une photothèque remplie AVANT qu'on exclue « Projets vidéo » ; travail\\ de l'outil sur le même disque."""
+    jpeg(tmp_path / "src/DCIM/IMG_A.jpg", DateTimeOriginal="2019:06:15 14:00:00", Model="Pixel 7")
+    jpeg(tmp_path / "src/Projets vidéo/G001.JPG", color=(9, 9, 9), DateTimeOriginal="2013:01:01 00:00:00", Model="HERO")
+    jpeg(tmp_path / "src/Projets vidéo/G002.JPG", color=(8, 8, 8), DateTimeOriginal="2013:01:01 00:00:01", Model="HERO")
+    lib = tmp_path / "Phototheque"
+    db = scan(tmp_path, tmp_path / "src")
+    plan(tmp_path, db, rules(tmp_path, racine=str(lib)))
+    app(db)
+    travail = tmp_path / "TriPhotos" / "travail"
+    travail.mkdir(parents=True)
+    monkeypatch.setattr(C.P, "TRAVAIL", str(travail))
+    pv = str(tmp_path / "src" / "Projets vidéo")
+    regles = rules(tmp_path, racine=str(lib))                      # le dossier est exclu APRÈS la copie
+    txt = open(regles, encoding="utf-8").read().replace("exclure_dossiers = [", f"exclure_dossiers = ['{pv}', ", 1)
+    open(regles, "w", encoding="utf-8").write(txt)
+    monkeypatch.setattr(C.P, "REGLES", regles)
+    return db, lib, travail, pv
+
+
+def retirer(db, *a):
+    C.main_args(["retirer", "--db", db, "--regles", C.P.REGLES, *a])
+
+
+def _ecart(travail):
+    (d,) = [x for x in os.listdir(travail) if x.startswith(C.ECART_PREFIXE)]
+    return os.path.join(travail, d)
+
+
+def test_RT1_simulation_ne_bouge_rien(tmp_path, monkeypatch, capsys):
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    avant = files_in(lib)
+    retirer(db, "--source", pv)
+    out = capsys.readouterr().out
+    assert "Copies venues de ces dossiers" in out and ": 2 (" in out and "Simulation" in out
+    assert files_in(lib) == avant and os.listdir(travail) == []
+    assert "G001" not in out                                     # aucun nom de fichier affiché
+    assert "sert aussi" not in out                               # IMG_A (source gardée) n'est même pas examinée
+
+
+def test_RT2_mise_a_l_ecart_puis_remettre(tmp_path, monkeypatch, capsys):
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    avant = files_in(lib)
+    retirer(db, "--source", pv, "--appliquer")
+    apres = files_in(lib)
+    assert len(apres) == len(avant) - 2 and all("2013" not in f for f in apres)
+    assert any("IMG_A" in f for f in apres)                      # le reste de la photothèque ne bouge pas
+    ecart = _ecart(travail)
+    assert "_a_supprimer_apres_le_" in ecart
+    man = list(csv.DictReader(open(os.path.join(ecart, C.MANIFESTE_RETRAIT), encoding="utf-8-sig"), delimiter=";"))
+    assert len(man) == 2 and all(os.path.isfile(r["ecart"]) for r in man)
+    assert not os.path.exists(os.path.join(str(lib), "Photos", "2013"))   # dossiers vidés retirés
+    assert os.path.isfile(tmp_path / "src/Projets vidéo/G001.JPG")          # les sources ne bougent jamais
+    c = sqlite3.connect(db)
+    assert sorted(s for (s,) in c.execute("SELECT status FROM journal")) == ["copie", "retire", "retire"]
+    c.close()
+    capsys.readouterr()
+    retirer(db, "--source", pv)                                   # relance : plus rien à retirer
+    assert "Rien à retirer" in capsys.readouterr().out
+    retirer(db, "--remettre", ecart)
+    assert files_in(lib) == avant
+    c = sqlite3.connect(db)
+    assert sorted(s for (s,) in c.execute("SELECT status FROM journal")) == ["copie"] * 3
+    c.close()
+
+
+def test_RT3_copie_modifiee_ou_absente_conservee(tmp_path, monkeypatch, capsys):
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    g = [os.path.join(dp, f) for dp, _, fs in os.walk(lib) for f in fs if "2013" in dp]
+    assert len(g) == 2
+    with open(g[0], "ab") as f:
+        f.write(b"retouche")                                      # retouchée après la copie : à toi, on n'y touche pas
+    os.remove(g[1])                                              # supprimée à la main
+    retirer(db, "--source", pv, "--appliquer")
+    out = capsys.readouterr().out
+    assert "modifié depuis la copie" in out and "déjà absent" in out and "Rien à retirer" in out
+    assert os.path.isfile(g[0]) and os.listdir(travail) == []
+
+
+def test_RT4_copie_qui_sert_aussi_a_une_source_gardee(tmp_path, monkeypatch, capsys):
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    c = sqlite3.connect(db)
+    d = c.execute("SELECT dest FROM journal WHERE src LIKE '%G001%'").fetchone()[0]
+    c.execute("INSERT INTO journal (session, src, dest, status) VALUES (1, ?, ?, 'deja_present')",
+              (str(tmp_path / "src" / "Telephone" / "G001.JPG"), d))
+    c.commit()
+    c.close()
+    retirer(db, "--source", pv, "--appliquer")
+    out = capsys.readouterr().out
+    assert "sert aussi à une source gardée" in out and "1  mis à l'écart" in out
+    assert os.path.isfile(d)
+
+
+def test_RT5_contenu_confie_jamais_retire(tmp_path, monkeypatch, capsys):
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    c = sqlite3.connect(db)
+    shas = {s for (s,) in c.execute("SELECT sha256 FROM journal WHERE src LIKE '%Projets%'")}
+    c.close()
+    monkeypatch.setattr(C.I.S, "confies", lambda db, racine=None, extra_dirs=(): set(shas))
+    retirer(db, "--source", pv, "--appliquer")
+    assert "CONFIÉ" in capsys.readouterr().out and os.listdir(travail) == []
+
+
+def test_RT6_refus_si_la_phototheque_est_dans_une_source(tmp_path, monkeypatch):
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit) as e:
+        retirer(db, "--source", str(tmp_path), "--appliquer")
+    assert "est dans un dossier --source" in str(e.value)
+    assert os.listdir(travail) == []
+
+
+def test_RT7_controle_et_plan_apres_retrait(tmp_path, monkeypatch, capsys):
+    """Après retrait, rescan et plan avec l'exclusion : rien de « Projets vidéo » n'est attendu ni recopié."""
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    retirer(db, "--source", pv, "--appliquer")
+    regles = C.P.REGLES
+    subprocess.run([sys.executable, TRIER, "scan", str(tmp_path / "src"), str(lib), "--db", db],
+                   capture_output=True, encoding="utf-8", errors="replace", check=True)
+    ps = plan(tmp_path, db, regles)
+    assert {p["action"] for n, p in ps.items() if n.startswith("G00")} == {"exclu"}
+    assert not [p for p in ps.values() if p["action"] == "copier"]
+
+
+def test_RT8_remettre_n_ecrase_jamais(tmp_path, monkeypatch, capsys):
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    retirer(db, "--source", pv, "--appliquer")
+    ecart = _ecart(travail)
+    man = list(csv.DictReader(open(os.path.join(ecart, C.MANIFESTE_RETRAIT), encoding="utf-8-sig"), delimiter=";"))
+    os.makedirs(os.path.dirname(man[0]["phototheque"]), exist_ok=True)
+    open(man[0]["phototheque"], "wb").write(b"autre contenu")     # la place a été reprise entre-temps
+    capsys.readouterr()
+    retirer(db, "--remettre", ecart)
+    out = capsys.readouterr().out
+    assert "la place est prise" in out and "1  remis à sa place" in out
+    assert open(man[0]["phototheque"], "rb").read() == b"autre contenu" and os.path.isfile(man[0]["ecart"])
+
+
+def test_RT9_disque_de_la_phototheque_non_reconnu(tmp_path, monkeypatch):
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    avant = files_in(lib)
+    monkeypatch.setattr(C, "_disque_absent", lambda db, racine, real: "numéro de série différent")
+    with pytest.raises(SystemExit) as e:
+        retirer(db, "--source", pv, "--appliquer")
+    assert "n'est pas reconnue" in str(e.value) and files_in(lib) == avant and os.listdir(travail) == []
+
+
+def test_RT10_autre_disque_que_travail_refuse(tmp_path, monkeypatch):
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    avant = files_in(lib)
+    vrai = os.stat
+
+    class St:
+        def __init__(self, s, dev): self.s, self.st_dev = s, dev
+        def __getattr__(self, k): return getattr(self.s, k)
+    monkeypatch.setattr(C.os, "stat", lambda p, *a, **k: St(vrai(p, *a, **k), 1 if str(p) == str(travail) else 2))
+    with pytest.raises(SystemExit) as e:
+        retirer(db, "--source", pv, "--appliquer")
+    monkeypatch.undo()
+    assert "pas sur le même disque" in str(e.value) and files_in(lib) == avant
+
+
+def test_RT11_modifiee_a_taille_egale_conservee(tmp_path, monkeypatch, capsys):
+    """Retouche qui garde la taille : seule l'empreinte la voit."""
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    g = sorted(os.path.join(dp, f) for dp, _, fs in os.walk(lib) for f in fs if "2013" in dp)[0]
+    b = bytearray(open(g, "rb").read())
+    b[-3] ^= 0xFF
+    open(g, "wb").write(bytes(b))
+    retirer(db, "--source", pv, "--appliquer")
+    assert "modifié depuis la copie" in capsys.readouterr().out and os.path.isfile(g)
+
+
+def test_RT12_fichier_change_entre_verification_et_deplacement(tmp_path, monkeypatch, capsys):
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    vrai = C._retrait_candidats
+
+    def puis_supprime(db_, sources):
+        cands, stats = vrai(db_, sources)
+        os.remove(cands[0][0])                                   # disparu juste après la vérification
+        return cands, stats
+    monkeypatch.setattr(C, "_retrait_candidats", puis_supprime)
+    retirer(db, "--source", pv, "--appliquer")
+    out = capsys.readouterr().out
+    assert "changé depuis la vérification" in out and "1  mis à l'écart" in out
+
+
+def test_RT13_deux_phototheques_meme_chemin_relatif(tmp_path, monkeypatch, capsys):
+    """Deux photothèques, même chemin relatif : chacune son sous-dossier dans la mise à l'écart, rien d'écrasé."""
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    vrai = C._retrait_candidats
+    lib2 = tmp_path / "Phototheque2"
+
+    def deux(db_, sources):
+        cands, stats = vrai(db_, sources)
+        d, sha, size, rac, _ = cands[0]
+        d2 = os.path.join(str(lib2), os.path.relpath(d, rac))
+        os.makedirs(os.path.dirname(d2))
+        shutil.copy2(d, d2)
+        return [cands[0], (d2, sha, size, str(lib2), "")], stats
+    monkeypatch.setattr(C, "_retrait_candidats", deux)
+    monkeypatch.setattr(C, "_disque_absent", lambda db, racine, real: None)
+    retirer(db, "--source", pv, "--appliquer")
+    out = capsys.readouterr().out
+    assert "2  mis à l'écart" in out
+    man = list(csv.DictReader(open(os.path.join(_ecart(travail), C.MANIFESTE_RETRAIT), encoding="utf-8-sig"),
+                              delimiter=";"))
+    assert len({r["ecart"] for r in man}) == 2 and all(os.path.isfile(r["ecart"]) for r in man)
+
+
+def test_RT14_cible_deja_occupee_jamais_ecrasee(tmp_path, monkeypatch, capsys):
+    """Un fichier occupe déjà la place dans la mise à l'écart : erreur, rien d'écrasé, la copie reste en place."""
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    cands, _ = C._retrait_candidats(sqlite3.connect(db), [pv])
+    d, _, _, rac, _ = cands[0]
+    vrai_makedirs = os.makedirs
+
+    def makedirs(p, *a, **k):
+        vrai_makedirs(p, *a, **k)
+        if os.path.basename(p).startswith(C.ECART_PREFIXE):     # le dossier de retrait vient d'être créé
+            occupe = os.path.join(p, "P1", os.path.relpath(d, rac))
+            vrai_makedirs(os.path.dirname(occupe))
+            open(occupe, "wb").write(b"occupe")
+    monkeypatch.setattr(C.os, "makedirs", makedirs)
+    retirer(db, "--source", pv, "--appliquer")
+    monkeypatch.setattr(C.os, "makedirs", vrai_makedirs)
+    out = capsys.readouterr().out
+    assert "FileExistsError" in out and "1  mis à l'écart" in out and os.path.isfile(d)
+    occupe = os.path.join(_ecart(travail), "P1", os.path.relpath(d, rac))
+    assert open(occupe, "rb").read() == b"occupe"
+    man = list(csv.DictReader(open(os.path.join(_ecart(travail), C.MANIFESTE_RETRAIT), encoding="utf-8-sig"),
+                              delimiter=";"))
+    assert [r["phototheque"] for r in man] != [d] and d not in [r["phototheque"] for r in man]   # pas de ligne fausse
+
+
+def test_RT15_source_hors_des_regles_refusee(tmp_path, monkeypatch):
+    """Un --source qui n'est pas dans exclure_dossiers : refus (un mauvais --source retirerait de vraies photos)."""
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit) as e:
+        retirer(db, "--source", str(tmp_path / "src" / "DCIM"), "--appliquer")
+    assert "exclure_dossiers" in str(e.value) and os.listdir(travail) == []
+
+
+def test_RT16_statuts_restaures_et_base_perimee(tmp_path, monkeypatch, capsys):
+    """deja_present revient deja_present ; après retrait la photothèque compte le fichier « disparu » et le plan
+    est périmé ; remettre depuis un chemin RELATIF fonctionne."""
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    app(db)                                                      # 2e session : tout « déjà présent »
+    subprocess.run([sys.executable, TRIER, "scan", str(lib), "--db", db], capture_output=True, check=True)
+    c = sqlite3.connect(db)
+    avant = sorted(c.execute("SELECT rowid, status FROM journal"))
+    ep = C.I.S.epoque(c, "inventaire")
+    c.close()
+    retirer(db, "--source", pv, "--appliquer")
+    c = sqlite3.connect(db)
+    st = Counter(s for (s,) in c.execute("SELECT status FROM journal"))
+    assert st["retire"] == 2 and st["retire_dp"] == 2
+    assert C.I.S.epoque(c, "inventaire") > ep                            # plan périmé : rescan et plan exigés
+    vus = {os.path.basename(p): r for p, r in c.execute("SELECT path, seen_run FROM files WHERE path LIKE ?",
+                                                        (str(lib) + "%",))}
+    assert [r for n, r in vus.items() if n.startswith("2013")] == [0, 0]
+    assert all(r > 0 for n, r in vus.items() if not n.startswith("2013"))
+    c.close()
+    monkeypatch.chdir(travail)
+    retirer(db, "--remettre", os.path.basename(_ecart(travail)))        # chemin relatif
+    assert "2  remis à sa place" in capsys.readouterr().out
+    c = sqlite3.connect(db)
+    assert sorted(c.execute("SELECT rowid, status FROM journal")) == avant
+    c.close()
+
+
+def test_RT17_remettre_refuse_si_session_annulee(tmp_path, monkeypatch, capsys):
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    retirer(db, "--source", pv, "--appliquer")
+    c = sqlite3.connect(db)
+    c.execute("UPDATE sessions SET annulee='x'")
+    c.commit()
+    c.close()
+    with pytest.raises(SystemExit) as e:
+        retirer(db, "--remettre", _ecart(travail))
+    assert "aucune session active" in str(e.value)
+
+
+def test_RT18_en_cours_et_essai_conserves(tmp_path, monkeypatch, capsys):
+    """Une copie « en cours » (arrêt brutal) n'est pas retirée ; une session d'ESSAI ne bloque rien et n'est
+    pas touchée."""
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    essai = tmp_path / "essai"
+    (tmp_path / "r2").mkdir()
+    plan(tmp_path, db, rules(tmp_path / "r2", racine=str(lib)))       # plan sans l'exclusion, pour l'essai
+    app(db, "--echantillon", "5", "--racine", str(essai))
+    c = sqlite3.connect(db)
+    d = c.execute("SELECT dest FROM journal WHERE session=1 AND src LIKE '%G001%'").fetchone()[0]
+    c.execute("INSERT INTO journal (session, src, dest, status) VALUES (1, ?, ?, 'en_cours')",
+              (str(tmp_path / "src" / "Projets vidéo" / "G001.JPG"), d))
+    c.commit()
+    c.close()
+    n_essai = len(files_in(essai))
+    retirer(db, "--source", pv, "--appliquer")
+    out = capsys.readouterr().out
+    assert "en cours de copie" in out and "1  mis à l'écart" in out
+    assert os.path.isfile(d) and len(files_in(essai)) == n_essai
+
+
+def test_RT19_bout_en_bout_doublon_dans_une_source_gardee(tmp_path, monkeypatch, capsys):
+    """Cas réel : une image de « Projets vidéo » existe aussi dans une source gardée. Retrait, rescan, plan,
+    reprise de la copie : l'image revient depuis la source gardée, et le contrôle complet est COMPLET."""
+    from tri_photos import controle as KO
+    jpeg(tmp_path / "src/DCIM/IMG_A.jpg", DateTimeOriginal="2019:06:15 14:00:00", Model="Pixel 7")
+    g = jpeg(tmp_path / "src/Projets vidéo/G003.JPG", color=(7, 7, 7), DateTimeOriginal="2013:01:01 00:00:03",
+             Model="HERO")
+    os.makedirs(tmp_path / "src/Telephone")
+    shutil.copy2(g, tmp_path / "src/Telephone/G003.JPG")         # même contenu, dans une source GARDÉE
+    lib = tmp_path / "Phototheque"
+    db = scan(tmp_path, tmp_path / "src")
+    plan(tmp_path, db, rules(tmp_path, racine=str(lib)))
+    c = sqlite3.connect(db)
+    c.execute("UPDATE plan SET action='doublon' WHERE src LIKE '%Telephone%'")   # P gardé comme original (pire cas)
+    c.execute("UPDATE plan SET action='copier' WHERE src LIKE '%Projets%'")
+    c.commit()
+    c.close()
+    app(db)
+    travail = tmp_path / "TriPhotos" / "travail"
+    travail.mkdir(parents=True)
+    monkeypatch.setattr(C.P, "TRAVAIL", str(travail))
+    pv = str(tmp_path / "src" / "Projets vidéo")
+    regles = rules(tmp_path, racine=str(lib))
+    txt = open(regles, encoding="utf-8").read().replace("exclure_dossiers = [", f"exclure_dossiers = ['{pv}', ", 1)
+    open(regles, "w", encoding="utf-8").write(txt)
+    monkeypatch.setattr(C.P, "REGLES", regles)
+    retirer(db, "--source", pv, "--appliquer")
+    assert "1  mis à l'écart" in capsys.readouterr().out
+    subprocess.run([sys.executable, TRIER, "scan", str(tmp_path / "src"), str(lib), "--db", db],
+                   capture_output=True, check=True)
+    ps = plan(tmp_path, db, regles)
+    assert ps["G003.JPG"]["action"] in ("copier", "exclu")
+    assert any(p["action"] == "copier" and "Telephone" in p["src"] for p in ps.values())
+    app(db)                                                      # la copie reprend : l'image revient
+    with open(g, "rb") as f:
+        contenu = f.read()
+    assert any(open(os.path.join(dp, f), "rb").read() == contenu for dp, _, fs in os.walk(lib) for f in fs
+               if "_TriPhotos" not in dp)
+    KO.main_args(["--db", db, "--complet"])
+    c = sqlite3.connect(db)
+    assert c.execute("SELECT complet FROM controles ORDER BY id DESC LIMIT 1").fetchone()[0] == 1
+    c.close()
+
+
+def test_RT20_remettre_refuse_si_disque_non_reconnu(tmp_path, monkeypatch):
+    db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
+    retirer(db, "--source", pv, "--appliquer")
+    ecart = _ecart(travail)
+    n = sum(len(fs) for _, _, fs in os.walk(ecart))
+    monkeypatch.setattr(C, "_disque_absent", lambda db, racine, real: "numéro de série différent")
+    with pytest.raises(SystemExit) as e:
+        retirer(db, "--remettre", ecart)
+    assert "n'est pas reconnue" in str(e.value) and sum(len(fs) for _, _, fs in os.walk(ecart)) == n

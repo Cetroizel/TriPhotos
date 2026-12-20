@@ -25,7 +25,7 @@ import argparse
 import sqlite3
 import hashlib
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from . import socle as _S_
 from . import inventaire as I
@@ -694,7 +694,7 @@ CREATE TABLE IF NOT EXISTS journal (
     session INTEGER, src TEXT, dest TEXT,
     sha256 TEXT,          -- empreinte du fichier PLACÉ (toujours calculée)
     size INTEGER, mtime REAL,
-    status TEXT,          -- en_cours | copie | deja_present | erreur | annule
+    status TEXT,          -- en_cours | copie | deja_present | erreur | annule | retire | retire_dp
     message TEXT, at TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_journal_dest ON journal(dest);
@@ -1166,6 +1166,208 @@ def annuler_session(db, session):
               f"  (depuis la quarantaine ou la sauvegarde) ; « {P.CMD} menage renoncer » si tu les as supprimés exprès.")
 
 
+# ----------------------------------------------------------------------------- retirer (copies venues d'un dossier exclu après coup)
+
+ECART_PREFIXE = "retires_"
+MANIFESTE_RETRAIT = "manifeste.csv"
+DELAI_RETRAIT_JOURS = 7
+RETIRE = {"copie": "retire", "deja_present": "retire_dp"}       # statut d'avant -> statut retiré (et retour)
+
+
+def _retrait_candidats(db, sources):
+    """Fichiers de la photothèque CRÉÉS par une copie RÉELLE (session active) depuis l'un de ces dossiers
+    sources, et dont rien d'autre n'a besoin. Retourne (candidats, stats) ; candidat = (dest, sha, taille, racine)."""
+    pref = [_ncase(x) for x in sources]
+    stats, cands = Counter(), []
+    reelles = {sid: rac for sid, rac, f in db.execute("SELECT id, racine, filtre FROM sessions WHERE annulee IS NULL")
+               if not is_trial_filter(f)}
+    try:
+        confied = set()
+        for rac in set(reelles.values()):
+            confied |= I.S.confies(db, rac)
+    except I.S.RegistreIllisible as e:
+        sys.exit(f"Retrait REFUSÉ : le registre des contenus confiés est illisible ({e}). Rien n'a été modifié.")
+    par_dest = defaultdict(list)                       # toutes les lignes actives, groupées par chemin (casse Unicode)
+    for rid, sess, src, d, sha, size, status in db.execute(
+            """SELECT j.rowid, j.session, j.src, j.dest, j.sha256, j.size, j.status FROM journal j JOIN sessions s
+               ON s.id=j.session WHERE s.annulee IS NULL AND j.status IN ('copie','deja_present','en_cours')
+               ORDER BY j.rowid"""):
+        par_dest[_key(d)].append((sess, src, d, sha, size, status, rid))
+    groupes = [g for g in par_dest.values() if any(under(src, pref) for _, src, *_ in g)]
+    pr = I.Progress("vérification", total=len(groupes), unit="copies")
+    for g in groupes:
+        pr.update(1)
+        cree = [x for x in g if x[5] == "copie" and x[0] in reelles and under(x[1], pref)]
+        if not cree:
+            stats["en cours de copie, d'essai, ou créé depuis une autre source : CONSERVÉ"
+                  if any(x[5] == "en_cours" for x in g) or not any(x[5] == "copie" for x in g)
+                  else "créé depuis une autre source : CONSERVÉ"] += 1
+            continue
+        sess, _, d, sha, size, _, _ = cree[0]
+        try:
+            if any(not under(x[1], pref) for x in g):
+                stats["sert aussi à une source gardée : CONSERVÉ"] += 1
+            elif any(x[5] == "en_cours" for x in g):
+                stats["en cours de copie (arrêt brutal) : CONSERVÉ"] += 1
+            elif sha in confied:
+                stats["contenu CONFIÉ par le ménage : CONSERVÉ"] += 1
+            elif not os.path.isfile(I.S.long_path(d)):
+                stats["déjà absent de la photothèque"] += 1
+            elif not sha or os.path.getsize(I.S.long_path(d)) != size or sha_file(I.S.long_path(d)) != sha:
+                stats["modifié depuis la copie (ou non vérifiable) : CONSERVÉ"] += 1
+            else:
+                lignes = ",".join(f"{x[6]}:{x[5]}" for x in g)      # pour remettre chaque ligne dans son état
+                cands.append((d, sha, size, reelles[sess], lignes))
+        except OSError as e:
+            stats[f"illisible ({_err(e)}) : CONSERVÉ"] += 1
+    pr.done()
+    return cands, stats
+
+
+def cmd_retirer(args):
+    db = I.open_db(args.db, create=False)
+    journal_schema(db)
+    if args.remettre:
+        return _remettre_retires(db, I.S.chemin_saisi(args.remettre))
+    if not args.source:
+        sys.exit("Indique au moins un --source (dossier dont les copies doivent quitter la photothèque).")
+    sources = [I.S.chemin_saisi(x).rstrip("\\/") for x in args.source]
+    for rac in {r[0] for r in db.execute("SELECT racine FROM sessions WHERE annulee IS NULL")}:
+        if any(_inside(rac, x) for x in sources):
+            sys.exit(f"Refusé : la photothèque « {rac} » est dans un dossier --source. Rien n'a été modifié.")
+    rules = Rules(args.regles)
+    hors = [x for x in sources if not under(x, rules.exclure_dossiers)]
+    if hors:
+        sys.exit("Refusé : ces dossiers ne sont pas dans « exclure_dossiers » de tes règles ; ajoute-les d'abord "
+                 "(sinon le prochain plan les recopierait, et un mauvais --source retirerait de vraies photos) :\n  "
+                 + "\n  ".join(hors) + "\nRien n'a été modifié.")
+    cands, stats = _retrait_candidats(db, sources)
+    total = sum(c[2] for c in cands)
+    print(f"Copies venues de ces dossiers, intactes, dont rien d'autre n'a besoin : {len(cands)} ({I.human(total)})")
+    for k, n in stats.most_common():
+        print(f"  {n:7d}  {k}")
+    if not cands:
+        return print("Rien à retirer.")
+    if not args.appliquer:
+        return print("\nSimulation : rien n'a bougé. Pour les mettre à l'écart (réversible) : ajoute --appliquer.")
+    racines = sorted({c[3] for c in cands})
+    for rac in racines:
+        pourquoi = _disque_absent(db, rac, real=True)
+        if pourquoi:
+            sys.exit(f"Retrait REFUSÉ : la photothèque « {rac} » n'est pas reconnue ({pourquoi}). Rien n'a été modifié.")
+        try:
+            if os.stat(rac).st_dev != os.stat(P.TRAVAIL).st_dev:
+                sys.exit(f"Retrait REFUSÉ : « {rac} » et le dossier travail\\ ne sont pas sur le même disque ; "
+                         "la mise à l'écart ne serait pas un simple déplacement. Rien n'a été modifié.")
+        except OSError as e:
+            sys.exit(f"Retrait REFUSÉ : {_err(e)}. Rien n'a été modifié.")
+    maintenant = datetime.now()
+    limite = (maintenant + timedelta(days=DELAI_RETRAIT_JOURS)).strftime("%Y-%m-%d")
+    ecart = os.path.join(P.TRAVAIL, f"{ECART_PREFIXE}{maintenant:%Y%m%d_%H%M%S}_a_supprimer_apres_le_{limite}")
+    os.makedirs(ecart)
+    I.S.bump(db, "phototheque", "inventaire")         # plan et contrôles périmés : rescanner puis refaire le plan
+    for rac in racines:
+        _invalider(db, rac)
+    db.commit()
+    fichiers = {}                                       # lignes « files » de la photothèque, pour les marquer disparues
+    for rid, path in db.execute("SELECT rowid, path FROM files"):
+        if any(_inside(path, rac) for rac in racines):
+            fichiers.setdefault(_key(path), []).append(rid)
+    res, dirs = Counter(), set()
+    pr = I.Progress("mise à l'écart", total=len(cands), unit="copies")
+    try:
+        with open(os.path.join(ecart, MANIFESTE_RETRAIT), "w", newline="", encoding="utf-8-sig",
+                  errors="surrogateescape") as man:
+            w = csv.writer(man, delimiter=";")
+            w.writerow(["phototheque", "ecart", "racine", "sha256", "taille_octets", "lignes_journal"])
+            for d, sha, size, rac, lignes in cands:
+                pr.update(1)
+                try:
+                    # un sous-dossier par photothèque (deux photothèques peuvent avoir le même chemin relatif)
+                    cible = os.path.join(ecart, f"P{racines.index(rac) + 1}", os.path.relpath(d, rac))
+                    if not os.path.isfile(I.S.long_path(d)) or os.path.getsize(I.S.long_path(d)) != size:
+                        res["changé depuis la vérification : CONSERVÉ"] += 1
+                        continue
+                    if os.path.lexists(I.S.long_path(cible)):  # jamais d'écrasement, même dans la mise à l'écart
+                        raise FileExistsError(17, "cible de mise à l'écart déjà occupée")
+                    os.makedirs(I.S.long_path(os.path.dirname(cible)), exist_ok=True)
+                    w.writerow([d, cible, rac, sha, size, lignes])
+                    man.flush()
+                    os.fsync(man.fileno())                  # trace AVANT de déplacer : toujours réversible
+                    I.S.deplacer_sans_ecraser(d, cible)     # même disque, jamais d'écrasement ni de copie+effacement
+                    for lig in filter(None, lignes.split(",")):
+                        rid, ancien = lig.split(":")
+                        db.execute("UPDATE journal SET status=? WHERE rowid=? AND status=?",
+                                   (RETIRE[ancien], int(rid), ancien))
+                    for rid in fichiers.get(_key(d), ()):
+                        db.execute("UPDATE files SET seen_run=0 WHERE rowid=?", (rid,))   # n'est plus là : « disparu »
+                    db.commit()                             # journal à jour fichier par fichier
+                    res["mis à l'écart"] += 1
+                    dirs.add((os.path.dirname(d), rac))
+                except Exception as e:                      # noqa: BLE001 — un fichier en échec n'arrête pas les autres
+                    res[f"erreur : {_err(e) if isinstance(e, OSError) else type(e).__name__} (CONSERVÉ)"] += 1
+    finally:
+        db.commit()
+        pr.done()
+    for d, rac in sorted(dirs, key=lambda x: len(x[0]), reverse=True):
+        while _inside(d, rac) and _key(d) != _key(rac):
+            try:
+                os.rmdir(d)                                # seulement s'il est vide (remettre le recrée)
+            except OSError:
+                break
+            d = os.path.dirname(d)
+    for k, n in res.most_common():
+        print(f"  {n:7d}  {k}")
+    print(f"\nMis à l'écart dans : {ecart}\n"
+          f"  - pour tout remettre : {P.CMD} retirer --remettre \"{ecart}\"\n"
+          f"Ensuite : rescanne le disque de la photothèque (même racine que d'habitude, ex. E:\\), refais le plan,\n"
+          f"reprends la copie, puis contrôle complet. Si tout est COMPLET, supprime toi-même ce dossier à partir du {limite}.")
+
+
+def _remettre_retires(db, ecart):
+    man = os.path.join(ecart, MANIFESTE_RETRAIT)
+    if not os.path.isfile(man):
+        sys.exit(f"Pas de {MANIFESTE_RETRAIT} dans « {ecart} » : ce n'est pas un dossier de retrait. Rien n'a bougé.")
+    with open(man, encoding="utf-8-sig", errors="surrogateescape") as f:
+        lignes = list(csv.DictReader(f, delimiter=";"))
+    actives = {_key(r): r for (r,) in db.execute("SELECT racine FROM sessions WHERE annulee IS NULL")}
+    racines = {r.get("racine", "") for r in lignes}
+    for rac in sorted(racines):
+        if _key(rac) not in actives:
+            sys.exit(f"Remise REFUSÉE : « {rac} » n'est la photothèque d'aucune session active (session annulée ?). "
+                     "Rien n'a bougé.")
+        pourquoi = _disque_absent(db, rac, real=True)
+        if pourquoi:
+            sys.exit(f"Remise REFUSÉE : la photothèque « {rac} » n'est pas reconnue ({pourquoi}). Rien n'a bougé.")
+    res = Counter()
+    for r in lignes:
+        d, cible, rac = r["phototheque"], r["ecart"], r.get("racine", "")
+        try:
+            if not _inside(cible, ecart) or not _inside(d, rac):
+                res["ligne hors du dossier de retrait ou de la photothèque : ignorée"] += 1
+            elif not os.path.isfile(I.S.long_path(cible)):
+                res["absent de la mise à l'écart (déjà remis, ou jamais déplacé)"] += 1
+            elif os.path.lexists(I.S.long_path(d)):
+                res["la place est prise dans la photothèque : laissé à l'écart"] += 1
+            else:
+                os.makedirs(I.S.long_path(os.path.dirname(d)), exist_ok=True)
+                I.S.deplacer_sans_ecraser(cible, d)
+                for lig in filter(None, (r.get("lignes_journal") or "").split(",")):
+                    rid, ancien = lig.split(":")
+                    if ancien in RETIRE:
+                        db.execute("UPDATE journal SET status=? WHERE rowid=? AND status=?",
+                                   (ancien, int(rid), RETIRE[ancien]))
+                db.commit()
+                res["remis à sa place"] += 1
+        except Exception as e:                              # noqa: BLE001
+            res[f"erreur : {_err(e) if isinstance(e, OSError) else type(e).__name__}"] += 1
+    I.S.bump(db, "phototheque", "inventaire")
+    db.commit()
+    for k, n in res.most_common():
+        print(f"  {n:7d}  {k}")
+    print("Ensuite : rescanne le disque de la photothèque, puis refais le plan.")
+
+
 @_S_.ferme_bases
 def main_args(argv):
     ap = argparse.ArgumentParser(prog="trier.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1189,6 +1391,14 @@ def main_args(argv):
     u.add_argument("--toutes", action="store_true", help="annuler tous les ESSAIS (jamais les copies réelles)")
     u.add_argument("--oui", action="store_true", help="ne pas demander de confirmation")
     u.set_defaults(func=cmd_annuler)
+    t = sub.add_parser("retirer", help="Met à l'écart (réversible) les copies venues de dossiers exclus après coup")
+    t.add_argument("--db", default=P.DB)
+    t.add_argument("--regles", default=P.REGLES)
+    t.add_argument("--source", action="append", default=[], metavar="DOSSIER",
+                   help="dossier source dont les copies quittent la photothèque (répétable)")
+    t.add_argument("--appliquer", action="store_true", help="déplacer pour de bon (sinon : simulation)")
+    t.add_argument("--remettre", metavar="DOSSIER", help="remettre en place un retrait (dossier travail\\retires_…)")
+    t.set_defaults(func=cmd_retirer)
     args = ap.parse_args(argv)
     from . import journal as _J_
     _J_.demarrer(args.cmd, getattr(args, "db", None), argv)
