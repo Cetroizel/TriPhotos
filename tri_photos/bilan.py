@@ -53,11 +53,24 @@ def derniers_runs(db):
 # Chemins dans un message d'erreur, retirés avant la recherche des mots-clés :
 #  - entre guillemets ET commençant comme un chemin (repr Python : « [WinError 5] Accès refusé: 'C:\\x' ») ;
 #    une apostrophe française (« n'est pas prêt ») n'est donc pas prise pour un guillemet ;
-#  - sans guillemets, d'un lecteur « X:\ » / « X:/ », d'un « \\serveur » ou d'un « android:// » jusqu'à
-#    la fin du message (alias « même fichier physique que … », exiftool « File not found - … »).
+#  - sans guillemets, d'un lecteur « X:\ » / « X:/ », d'un « \\serveur », d'un « android:// » ou d'un
+#    « /chemin » POSIX (après une espace : « lien/jonction », « E/S » restent) jusqu'à la fin du message
+#    (alias « même fichier physique que … », exiftool « File not found - … ») ; le chemin POSIX s'arrête au
+#    premier « : » suivi d'une espace (« ls: /sdcard/x: Permission denied » garde sa cause).
 _CHEMINS = re.compile(r"'(?:/|[A-Za-z]:|\\\\)(?:[^'\\]|\\.)*'"
                       r'|"(?:/|[A-Za-z]:|\\\\)(?:[^"\\]|\\.)*"'
-                      r"|(?:\b[A-Za-z]:[\\/]|\\\\|android://).*$")
+                      r"|(?:\b[A-Za-z]:[\\/]|\\\\|android://).*$"
+                      r"|(?<!\S)/\S.*?(?=:\s|$)")
+
+
+_ALIAS_GROUPE = re.compile(r"même fichier physique : (\d+) fichiers ")
+
+
+def poids_erreur(m):
+    """Nombre de fichiers que représente une ligne d'erreur : les alias d'un dossier tiennent sur une ligne
+    (inventaire.noter_alias), mais les comptes par cause sont en FICHIERS."""
+    g = _ALIAS_GROUPE.match(str(m or ""))
+    return int(g.group(1)) if g else 1
 
 
 def categorie_erreur(m):
@@ -219,7 +232,7 @@ def bilan(db, exemples=0, out=print):
         ids = [r["id"] for r in runs[:3]]
         by = defaultdict(Counter)
         for e in db.execute(f"SELECT run, stage, message FROM errors WHERE run IN ({','.join('?' * len(ids))})", ids):
-            by[(e["run"], e["stage"])][categorie_erreur(e["message"])] += 1
+            by[(e["run"], e["stage"])][categorie_erreur(e["message"])] += poids_erreur(e["message"])
         out("\n--- Erreurs des 3 derniers scans, par étape et par cause ---")
         if not by:
             out("  aucune")

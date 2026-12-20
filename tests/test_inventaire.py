@@ -794,3 +794,147 @@ def test_V2_chemin_relatif_jamais_d_erreur(monkeypatch):
     assert I.rel_racine(os.sep + os.path.join("AppData", "x.jpg"), "/ailleurs").endswith(os.path.join("AppData", "x.jpg"))
     assert I.location_hint(os.sep + I.rel_racine(os.sep + os.path.join("AppData", "Local", "x.jpg"), "/r")) == \
         "AppData / config"
+
+
+# ============================================================================= Z : rapport d'erreurs du scan 94 (déc. 2026)
+# Parcours seul (sans exiftool) : alias regroupés par dossier, travail\ de l'outil, caches régénérables,
+# fichiers système. Comptage et parcours doivent appliquer les mêmes règles.
+
+def _parcours(roots, db_path):
+    db = I.open_db(str(db_path))
+    I.walk(db, 1, [str(r) for r in roots], str(db_path))
+    fichiers = {os.path.relpath(r["path"], str(roots[0])).replace("\\", "/") for r in db.execute("SELECT path FROM files")}
+    errs = db.execute("SELECT path, stage, message FROM errors").fetchall()
+    db.close()
+    return fichiers, errs
+
+
+def _lier(src, dst):
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    try:
+        os.link(src, dst)
+    except OSError:
+        pytest.skip("liens durs indisponibles")
+
+
+def test_Z_N1_alias_une_ligne_par_dossier(tmp_path):
+    from tri_photos import bilan as BL
+    src = tmp_path / "src"
+    for i in range(3):                           # originaux à la RACINE : toujours parcourue en premier
+        raw_bytes(str(src / f"f{i}.py"), b"x%d" % i)
+        _lier(src / f"f{i}.py", src / "b" / f"timeout{i}.py")              # 3 alias dans b
+    raw_bytes(str(src / "seul.txt"), b"s")
+    _lier(src / "seul.txt", src / "c" / "seul.txt")                        # 1 alias dans c
+    _, errs = _parcours([src], tmp_path / "i.db")
+    al = [e for e in errs if e[1] == "alias"]
+    assert len(al) == 2, al
+    groupe = [e for e in al if e[0] == str(src / "b")]
+    assert len(groupe) == 1 and groupe[0][2].startswith("même fichier physique : 3 fichiers de ce dossier")
+    unique = [e for e in al if e[0] == str(src / "c" / "seul.txt")]
+    assert len(unique) == 1 and unique[0][2] == f"même fichier physique que {src / 'seul.txt'}"
+    assert all(BL.categorie_erreur(e[2]) == "même fichier par un autre chemin" for e in al)
+
+
+def test_Z_N2_travail_de_l_outil_jamais_parcouru(tmp_path, monkeypatch):
+    src = tmp_path / "Images"
+    outil = src / "TriPhotos"
+    monkeypatch.setattr(I.P, "TRAVAIL", str(outil / "travail"))
+    raw_bytes(str(outil / "travail" / "inventaire.db.lock"), b"")
+    raw_bytes(str(outil / "travail" / "journaux" / "j.log"), b"l")
+    raw_bytes(str(outil / "travail" / "exports" / "e.csv"), b"e")
+    raw_bytes(str(outil / "copies_telephones" / "Pixel" / "DCIM" / "a.jpg"), b"\xff\xd8\xff" + b"0" * 64)
+    raw_bytes(str(src / "Vacances" / "travail" / "b.jpg"), b"\xff\xd8\xff" + b"1" * 64)  # un AUTRE « travail »
+    fichiers, errs = _parcours([src], tmp_path / "base" / "i.db")
+    assert fichiers == {"TriPhotos/copies_telephones/Pixel/DCIM/a.jpg", "Vacances/travail/b.jpg"}
+    assert not errs
+    assert I.count_files([str(src)], frozenset()) == len(fichiers)
+
+
+def test_Z_A1_verrou_d_une_base_hors_de_travail_ignore(tmp_path):
+    src = tmp_path / "src"
+    raw_bytes(str(src / "a.jpg"), b"\xff\xd8\xff" + b"0" * 64)
+    db = src / "ma base.db"                      # --db dans le dossier scanné
+    raw_bytes(str(db) + ".lock", b"")
+    fichiers, errs = _parcours([src], db)
+    assert fichiers == {"a.jpg"} and not errs
+    assert I.count_files([str(src)], frozenset(), str(db)) == 1        # comptage = parcours (relecture Fable n° 3)
+
+
+def test_Z_N3_caches_regenerables_et_fichiers_systeme(tmp_path):
+    src = tmp_path / "C"
+    jpg = b"\xff\xd8\xff" + b"0" * 64
+    for chemin in ["Users/cyril/AppData/Local/uv/cache/archive-v0/x/icone.png",
+                   "Windows.old/Users/cyril/APPDATA/local/UV/python/p.py",
+                   "Users/cyril/.cache/huggingface/hub/m/blobs/b",
+                   "$SysReset/OldOSLogs/setupact.log",
+                   "pagefile.sys", "hiberfil.sys", "swapfile.sys", "DumpStack.log", "DumpStack.log.tmp",
+                   "Sauvegarde/vieux C/PAGEFILE.SYS"]:
+        raw_bytes(str(src / chemin), jpg)
+    gardes = {"Users/cyril/Pictures/a.jpg",
+              "Users/cyril/Documents/uv/b.jpg",                       # « uv » hors de AppData\Local
+              "Users/cyril/huggingface/c.jpg",                        # « huggingface » hors de .cache
+              "Users/cyril/AppData/Local/uv-photos/d.jpg",            # nom proche, pas le même
+              "Users/cyril/AppData/Local/Temp/uv/e.jpg",              # « uv » sous Temp, pas sous Local
+              "Windows.old/Users/cyril/Pictures/f.jpg",
+              "Users/cyril/Pictures/pagefile.sys.jpg"}
+    for g in gardes:
+        raw_bytes(str(src / g), jpg)
+    fichiers, errs = _parcours([src], tmp_path / "i.db")
+    assert fichiers == gardes
+    assert not errs
+    assert I.count_files([str(src)], frozenset()) == len(gardes)
+
+
+def test_Z_E1_racine_dans_un_cache_explicitement_demandee(tmp_path):
+    """L'utilisateur scanne lui-même un cache : la racine est parcourue (seuls les SOUS-dossiers sont filtrés)."""
+    racine = tmp_path / "AppData" / "Local" / "uv"
+    raw_bytes(str(racine / "x.jpg"), b"\xff\xd8\xff" + b"0" * 64)
+    fichiers, _ = _parcours([racine], tmp_path / "i.db")
+    assert fichiers == {"x.jpg"}
+
+
+@needs_exif
+def test_Z_N4_scan_complet_alias_regroupes(tmp_path):
+    src = tmp_path / "src"
+    for i in range(5):
+        raw_bytes(str(src / f"f{i}.txt"), b"x%d" % i)
+        _lier(src / f"f{i}.txt", src / "b" / f"f{i}.txt")
+    r = scan([src], tmp_path / "i.db")
+    assert r.returncode == 0, r.stdout + r.stderr
+    al = [e for e in errors(tmp_path / "i.db") if e[1] == "alias"]
+    assert len(al) == 1 and "5 chemins en double" in r.stdout
+
+
+@POSIX
+def test_Z_A2_travail_atteint_par_un_lien(tmp_path, monkeypatch):
+    """Outil lancé par un lien (lecteur substitué, jonction) : travail\\ reste sauté (relecture Fable n° 1)."""
+    reel = tmp_path / "reel"
+    raw_bytes(str(reel / "TriPhotos" / "travail" / "journaux" / "j.log"), b"l")
+    raw_bytes(str(reel / "a.jpg"), b"\xff\xd8\xff" + b"0" * 64)
+    os.symlink(reel, tmp_path / "lien")
+    monkeypatch.setattr(I.P, "TRAVAIL", str(tmp_path / "lien" / "TriPhotos" / "travail"))
+    fichiers, _ = _parcours([os.path.realpath(reel)], tmp_path / "i.db")
+    assert fichiers == {"a.jpg"}
+
+
+def test_Z_N5_medias_desormais_sautes_comptes_sans_nom(tmp_path, monkeypatch, capsys):
+    """Un média inventorié AVANT que son dossier soit sauté : compté (un nombre), jamais en silence."""
+    src = tmp_path / "C"
+    jpg = b"\xff\xd8\xff" + b"0" * 64
+    raw_bytes(str(src / "AppData" / "Local" / "uv" / "cache" / "icone.jpg"), jpg)
+    raw_bytes(str(src / "pagefile.sys"), b"p")
+    raw_bytes(str(src / "Pictures" / "a.jpg"), jpg)
+    raw_bytes(str(src / "Pictures" / "supprimee.jpg"), jpg)
+    db_path = str(tmp_path / "i.db")
+    db = I.open_db(db_path)
+    monkeypatch.setattr(I, "SKIP_SUFFIXES", ())             # comportement d'avant : le cache est parcouru
+    monkeypatch.setattr(I, "SKIP_FILES", set())
+    I.walk(db, 1, [str(src)], db_path)
+    monkeypatch.undo()
+    os.remove(src / "Pictures" / "supprimee.jpg")           # disparue pour une autre raison : pas comptée
+    I.walk(db, 2, [str(src)], db_path)
+    assert I.medias_desormais_sautes(db, 2, [str(src)]) == 1          # icone.jpg seulement (pagefile n'est pas un média)
+    racine_cache = str(src / "AppData" / "Local" / "uv")                # racine donnée : toujours parcourue
+    db.execute("UPDATE files SET root=?, seen_run=1 WHERE name='icone.jpg'", (racine_cache,))
+    assert I.medias_desormais_sautes(db, 2, [racine_cache]) == 0
+    db.close()

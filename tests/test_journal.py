@@ -655,6 +655,12 @@ def test_V9_bilan_n_affiche_que_les_exclusions_en_vigueur(base, capsys):
     ("TimeoutError: exiftool sans réponse après 60s", "délai dépassé"),
     ("TimeoutExpired: Command 'adb' timed out after 600 seconds", "délai dépassé"),
     ("illisible (verrouillé ? droits ?) : retenté au prochain scan", "illisible (verrouillé, droits)"),
+    # N : chemin POSIX sans guillemets (tests sous Linux/macOS) ; « lien/jonction », « E/S » restent
+    ("même fichier physique que /tmp/pytest/src/timeout.py", "même fichier par un autre chemin"),
+    ("même fichier physique : 3 fichiers de ce dossier déjà vus par un autre chemin, ex. "
+     "C:\\uv\\timeout.py = C:\\uv\\b\\timeout.py", "même fichier par un autre chemin"),
+    ("ls: /sdcard/Android/data: Permission denied", "accès refusé"),                    # Fable n° 4
+    ("ls: /sdcard/x: No such file or directory", "fichier disparu"),
     # E : vide, absent, inconnu (même avec un mot-clé dans le chemin)
     ("", "autre"), (None, "autre"), ("quelque chose d'inconnu - C:/a/timeout", "autre"),
 ])
@@ -679,3 +685,11 @@ def test_C_export_erreurs_cause_d_un_alias_timeout(tmp_path):
     msgs = [m for (m,) in c.execute("SELECT message FROM errors WHERE stage='alias'")]
     c.close()
     assert msgs and all(BL.categorie_erreur(m) == "même fichier par un autre chemin" for m in msgs)
+
+
+def test_C_poids_des_alias_regroupes():
+    """Les comptes par cause sont en FICHIERS : une ligne d'alias regroupés vaut son nombre (Fable n° 7)."""
+    m = "même fichier physique : 37 fichiers de ce dossier déjà vus par un autre chemin, ex. C:\\a\\x = C:\\b\\x"
+    assert BL.poids_erreur(m) == 37
+    assert BL.poids_erreur("même fichier physique que C:\\a\\37 fichiers x") == 1
+    assert BL.poids_erreur("accès refusé") == 1 and BL.poids_erreur(None) == 1

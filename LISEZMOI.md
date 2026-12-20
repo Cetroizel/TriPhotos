@@ -319,7 +319,28 @@ Ne le partage pas tel quel (tes dossiers et ton nom de compte y figurent).
 - **Droits** : sans droits administrateur, certains dossiers d'autres comptes sont
   inaccessibles. Les erreurs « accès refusé » sont normales.
 - **Liens et jonctions** : ils ne sont pas suivis, et un même fichier atteint par deux chemins
-  n'est compté qu'une fois (les « alias »).
+  n'est compté qu'une fois (les « alias »). Dans les erreurs, les alias d'un même dossier tiennent
+  sur **une ligne** (nombre de fichiers et **un seul exemple** de couple de chemins) ; un alias seul
+  garde sa ligne. Les « erreurs par cause » du bilan et de fin de scan comptent bien des **fichiers**.
+- **Jamais parcourus**, sans ligne d'erreur (ce ne sont jamais des photos) :
+  - les corbeilles, `System Volume Information`, `.git`, `node_modules`, les vignettes, la quarantaine
+    du ménage et les sauvegardes TriPhotos, comme avant ;
+  - le dossier **`travail\` de l'outil** (base, journaux, exports, verrou), même atteint par un
+    lecteur substitué ou une jonction ; un autre dossier qui s'appelle « travail » reste parcouru.
+    Une base rangée ailleurs (`--db`) et ses fichiers annexes (`-wal`, `-shm`, `.lock`) sont sautés
+    aussi ; en revanche ses dossiers `journaux\` et `exports\` voisins restent parcourus (un dossier
+    « exports » à toi pourrait contenir des photos) : ils ne contiennent que des `.log` et `.csv` ;
+  - les **caches régénérables** reconnus par la fin de leur chemin : `AppData\Local\uv` (paquets
+    Python d'uv : des dizaines de milliers de liens durs) et `.cache\huggingface` (modèles d'IA). Un
+    dossier « uv » ou « huggingface » rangé ailleurs reste parcouru ;
+  - les **fichiers système** `pagefile.sys`, `hiberfil.sys`, `swapfile.sys`, `DumpStack.log(.tmp)`, et
+    le dossier `$SysReset` : toujours verrouillés, ils revenaient en « illisible » à chaque scan.
+
+  Un dossier donné **lui-même** comme racine du scan est toujours parcouru. Si ces dossiers avaient
+  été inventoriés par un scan plus ancien, leurs médias sortent du plan : le scan l'annonce par une
+  ligne « ⓘ N média(s) vu(s) lors d'un scan précédent sont dans un dossier désormais sauté » (un
+  nombre, sans nom), et ils **restent comptés en « disparus »** dans le bilan et le rapport. C'est
+  normal : rien n'est touché sur le disque.
 - **Dossier déplacé à la main** : voir `deplacer` en section 16.
 
 ---
@@ -1319,7 +1340,7 @@ pas sur un autre ordinateur : les chemins de la base y seraient faux.
 | `modifié ou non vérifiable : CONSERVÉ` (annuler) | Fichier retouché après la copie : volontairement gardé |
 | `conservé : utilisé par la session N` (annuler) | Une autre session en dépend : annuler aussi celle-ci, si voulu |
 | `caractère invisible` dans les règles | Un `\t` ou `\n` entre guillemets doubles : passer en apostrophes |
-| Beaucoup de « disparus » dans le rapport | Normal après un `--exclure` ou un déplacement (voir section 16) |
+| Beaucoup de « disparus » dans le rapport | Normal après un `--exclure`, un déplacement (voir section 16), ou le premier scan qui saute les caches et le dossier `travail\` (section 5, « Cas particuliers ») |
 | Erreurs « accès refusé » | Normal sur les dossiers système ou d'autres comptes |
 | `Traceback … KeyboardInterrupt` / `Interrompu (Ctrl+C)` | C'est un Ctrl+C : relancer la même commande |
 | `Erreur inattendue : … détail dans le journal : …` | La cause est sur l'écran ; le détail (trace complète) est dans le journal indiqué. Colle-moi la cause et `python trier.py bilan`, pas le journal (il contient des noms de fichiers) |

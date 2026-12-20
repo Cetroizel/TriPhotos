@@ -49,7 +49,13 @@ IS_NT = os.name == "nt"
 
 SKIP_DIRS = {"$recycle.bin", "system volume information", "@eadir", ".thumbnails",
              ".trash", ".trashes", ".git", "node_modules", ".spotlight-v100", ".fseventsd",
-             ".en_cours"}     # copies temporaires (non vérifiées) de « telephone copier »
+             ".en_cours",     # copies temporaires (non vérifiées) de « telephone copier »
+             "$sysreset"}     # journaux de réinitialisation de Windows (jamais de photos, souvent verrouillés)
+# Fichiers système (mémoire virtuelle, hibernation, vidage) : énormes, toujours verrouillés, jamais une photo.
+SKIP_FILES = {"pagefile.sys", "hiberfil.sys", "swapfile.sys", "dumpstack.log", "dumpstack.log.tmp"}
+# Caches régénérables, reconnus par la FIN de leur chemin (un dossier « uv » ou « huggingface » ailleurs
+# reste parcouru) : paquets Python d'uv (des dizaines de milliers de liens durs), modèles Hugging Face.
+SKIP_SUFFIXES = (("appdata", "local", "uv"), (".cache", "huggingface"))
 JUNK_NAMES = {"thumbs.db", "desktop.ini", ".ds_store", "ehthumbs.db", "picasa.ini", ".picasa.ini"}
 
 PHOTO_EXT = {".jpg", ".jpeg", ".jpe", ".jfif", ".heic", ".heif", ".hif", ".tif", ".tiff", ".mpo"}
@@ -655,6 +661,34 @@ def _short(path, n=60):
     return path if len(path) <= n else "…" + path[-(n - 1):]
 
 
+def _cache_regenerable(full):
+    """Vrai si le chemin se termine par un des SKIP_SUFFIXES (casse et séparateurs indifférents)."""
+    parts = [c for c in re.split(r"[\\/]+", full.lower()) if c]
+    return any(tuple(parts[-len(suf):]) == suf for suf in SKIP_SUFFIXES)
+
+
+def _travail_outil():
+    """Dossier travail\\ de l'outil (base, journaux, exports, verrou) : jamais une source de photos."""
+    try:                       # chemin RÉEL, comme les racines (normalize_root) : lecteur substitué, jonction…
+        return os.path.normcase(os.path.realpath(P.TRAVAIL))
+    except (OSError, ValueError):
+        return os.path.normcase(os.path.abspath(P.TRAVAIL))
+
+
+def fichiers_base(db_path):
+    """La base et ses fichiers annexes (SQLite, verrou) : jamais inventoriés, où qu'elle soit."""
+    if not db_path:
+        return frozenset()
+    db_abs = os.path.normcase(os.path.abspath(db_path))
+    return frozenset(db_abs + s for s in ("", "-wal", "-shm", "-journal", ".lock"))
+
+
+def fichiers_parcourus(dirpath, filenames, db_files=frozenset()):
+    """Fichiers d'un dossier que le scan examine (mêmes règles pour le comptage et le parcours)."""
+    return [fn for fn in filenames
+            if fn.lower() not in SKIP_FILES and os.path.normcase(os.path.join(dirpath, fn)) not in db_files]
+
+
 def prune(dirpath, dirnames, seen_dirs, excludes, log=None):
     """Filtre les sous-dossiers à parcourir (mêmes règles pour le comptage et le parcours).
     Retourne False si dirpath lui-même est déjà vu (boucle)."""
@@ -668,9 +702,12 @@ def prune(dirpath, dirnames, seen_dirs, excludes, log=None):
     except OSError:
         pass
     keep = []
+    travail = _travail_outil()
     for d in dirnames:
         full = os.path.join(dirpath, d)
         if d.lower() in SKIP_DIRS or os.path.normcase(full) in excludes:
+            continue
+        if os.path.normcase(full) == travail or _cache_regenerable(full):
             continue
         if d == S.QUARANTAINE or S.is_marked_backup(full):    # quarantaine du ménage, sauvegarde : jamais
             continue
@@ -683,24 +720,66 @@ def prune(dirpath, dirnames, seen_dirs, excludes, log=None):
     return True
 
 
-def count_files(roots, excludes):
+def count_files(roots, excludes, db_path=None):
     """Comptage rapide (noms seulement, aucun fichier ouvert) pour afficher un pourcentage."""
     pr = Progress("comptage", unit="fichiers")
+    db_files = fichiers_base(db_path)
     seen = set()
     for root in roots:
         for dirpath, dirnames, filenames in os.walk(root, onerror=lambda e: None):
             if prune(dirpath, dirnames, seen, excludes):
-                pr.update(len(filenames), extra=_short(dirpath))
+                pr.update(len(fichiers_parcourus(dirpath, filenames, db_files)), extra=_short(dirpath))
     pr.done()
     return pr.n
 
 
 # ----------------------------------------------------------------------------- passe 1 : parcours
 
+def _dans_un_dossier_saute(path, root):
+    """Vrai si un dossier entre la racine (exclue : une racine donnée est toujours parcourue) et path est
+    sauté d'office (travail\\ de l'outil, cache, $SysReset), ou si c'est un fichier système. Mêmes règles
+    que prune / fichiers_parcourus, appliquées après coup."""
+    if os.path.basename(path).lower() in SKIP_FILES:
+        return True
+    travail = _travail_outil()
+    racine = os.path.normcase(root.rstrip("\\/"))
+    d = os.path.dirname(path)
+    while True:
+        parent = os.path.dirname(d)
+        if parent == d or os.path.normcase(d.rstrip("\\/")) == racine:
+            return False
+        if os.path.basename(d).lower() in SKIP_DIRS or os.path.normcase(d) == travail or _cache_regenerable(d):
+            return True
+        d = parent
+
+
+def medias_desormais_sautes(db, run, roots):
+    """Médias de ces racines vus par un scan antérieur mais pas par celui-ci, situés dans un dossier sauté
+    d'office : un nombre, sans aucun nom (tolérance zéro : rien ne sort du plan en silence)."""
+    n = 0
+    marks = ",".join("?" * len(roots))
+    kinds = sorted(MEDIA_KINDS | {TO_IDENTIFY})
+    for path, root in db.execute(f"SELECT path, root FROM files WHERE root IN ({marks}) AND seen_run<? "
+                              f"AND kind IN ({','.join('?' * len(kinds))})", (*roots, run, *kinds)):
+        if _dans_un_dossier_saute(path, root):
+            n += 1
+    return n
+
+
+def noter_alias(db, run, dirpath, alias):
+    """Alias d'un dossier dans « errors » : la ligne d'origine s'il n'y en a qu'un, sinon UNE ligne pour le
+    dossier (un cache de liens durs en donnait des dizaines de milliers). Le message commence par le mot-clé
+    de la cause, et l'exemple est en chemins complets (retirés avant le classement : bilan.categorie_erreur)."""
+    if len(alias) == 1:
+        log_error(db, run, alias[0][0], "alias", f"même fichier physique que {alias[0][1]}")
+    elif alias:
+        log_error(db, run, dirpath, "alias", f"même fichier physique : {len(alias)} fichiers de ce dossier déjà "
+                  f"vus par un autre chemin, ex. {alias[0][0]} = {alias[0][1]}")
+
+
 def walk(db, run, roots, db_path, total=None, excludes=frozenset()):
     n_new = n_same = n_alias = n_media = 0
-    db_abs = os.path.normcase(os.path.abspath(db_path))
-    db_files = {db_abs + s for s in ("", "-wal", "-shm", "-journal")}
+    db_files = fichiers_base(db_path)
     seen_dirs = set()
     pr = Progress("parcours", total=total, unit="fichiers")
 
@@ -712,14 +791,13 @@ def walk(db, run, roots, db_path, total=None, excludes=frozenset()):
             if not prune(dirpath, dirnames, seen_dirs, excludes,
                          log=lambda p, m: log_error(db, run, p, "walk", m)):
                 continue
-            for fn in filenames:
+            alias_dossier = []                         # (chemin, chemin déjà vu) : une ligne par dossier
+            for fn in fichiers_parcourus(dirpath, filenames, db_files):
                 p = os.path.join(dirpath, fn)
                 pr.update(1, extra=f"médias : {n_media}  {_short(dirpath)}")
                 if pr.n % 2000 == 0:
                     db.commit()
                 try:
-                    if os.path.normcase(p) in db_files:
-                        continue
                     p.encode("utf-8")                         # nom non représentable -> erreur, on continue
                     st = os.stat(p, follow_symlinks=False)
                     if not stat.S_ISREG(st.st_mode):           # lien, tube, socket, périphérique
@@ -730,7 +808,7 @@ def walk(db, run, roots, db_path, total=None, excludes=frozenset()):
                         alias = db.execute("SELECT path FROM files WHERE dev=? AND ino=? AND seen_run=? AND path<>?",
                                            (dev, ino, run, p)).fetchone()
                         if alias:                              # même fichier physique (lien dur, lecteur substitué…)
-                            log_error(db, run, p, "alias", f"même fichier physique que {alias['path']}")
+                            alias_dossier.append((p, alias["path"]))
                             n_alias += 1
                             continue
                     birth = getattr(st, "st_birthtime", None)
@@ -764,6 +842,7 @@ def walk(db, run, roots, db_path, total=None, excludes=frozenset()):
                     n_new += 1
                 except Exception as e:          # UN fichier ne doit JAMAIS arrêter le scan
                     log_error(db, run, p, "walk", f"{type(e).__name__}: {e}")
+            noter_alias(db, run, dirpath, alias_dossier)
     db.commit()
     pr.done()
     print(f"Parcours terminé : {n_new} nouveaux/modifiés, {n_same} inchangés"
@@ -979,7 +1058,7 @@ def cmd_scan(args):
     if not args.sans_comptage:
         print("0/3 Comptage des fichiers (rapide, pour estimer la durée)")
         try:
-            total = count_files(roots, excludes)
+            total = count_files(roots, excludes, args.db)
             db.execute("UPDATE runs SET total=? WHERE id=?", (total, run))
             db.commit()
         except KeyboardInterrupt:
@@ -995,6 +1074,11 @@ def cmd_scan(args):
         etape, t = "parcours", time.time()
         print("1/3 Parcours des dossiers")
         walk(db, run, roots, args.db, total, excludes)
+        n_saute = medias_desormais_sautes(db, run, roots)
+        if n_saute:
+            print(f"  ⓘ {n_saute} média(s) vu(s) lors d'un scan précédent sont dans un dossier désormais sauté "
+                  "(travail\\ de l'outil, cache régénérable, dossier système) : ils sortent du plan, rien n'est "
+                  "touché sur le disque (LISEZMOI, section 5, « Cas particuliers »).")
         durees.append((etape, time.time() - t))
         etape, t = "métadonnées", time.time()
         print("2/3 Métadonnées exiftool (et identification des formats douteux)")
@@ -1024,8 +1108,10 @@ def cmd_scan(args):
     print(f"\nTerminé. Base : {args.db}  —  erreurs ce run : {n_err} (table 'errors')")
     print("Récapitulatif : " + " · ".join(f"{e} {_duree(d)}" for e, d in durees))
     if n_err:
-        from .bilan import categorie_erreur
-        c = Counter(categorie_erreur(m) for (m,) in db.execute("SELECT message FROM errors WHERE run=?", (run,)))
+        from .bilan import categorie_erreur, poids_erreur
+        c = Counter()
+        for (m,) in db.execute("SELECT message FROM errors WHERE run=?", (run,)):
+            c[categorie_erreur(m)] += poids_erreur(m)
         print("Erreurs par cause : " + ", ".join(f"{k} {v}" for k, v in c.most_common())
               + f"   (liste : {P.CMD} exporter erreurs{P.opt_db(args.db)})")
     if P.HINTS:
