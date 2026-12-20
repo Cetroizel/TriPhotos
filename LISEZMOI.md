@@ -1146,6 +1146,11 @@ python trier.py exporter copies_erreurs     # fichiers qu'une copie (essai ou r�
                                             # (une erreur réglée depuis par une reprise n'y figure plus)
 ```
 
+La **cause** d'une erreur (colonne `cause` de l'export, « erreurs par cause » du bilan et de fin de
+scan) est déduite du message **après en avoir retiré les chemins** : un fichier nommé `timeout.py` ou un
+dossier `verrouillé` ne change pas la cause. Une erreur d'exiftool « File not found » est classée
+« fichier disparu ».
+
 Dans le bilan, un **téléphone** tient sur une ligne, et ses colonnes « méta » affichent `—` : les
 métadonnées ne sont jamais lues sur le téléphone, mais sur sa copie au PC (`copies_telephones`).
 

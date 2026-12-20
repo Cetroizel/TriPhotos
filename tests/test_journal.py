@@ -7,6 +7,7 @@ import glob
 import json
 import sqlite3
 import hashlib
+import shutil
 import subprocess
 
 import pytest
@@ -629,3 +630,52 @@ def test_V9_bilan_n_affiche_que_les_exclusions_en_vigueur(base, capsys):
     c.close()
     BL.main(["--db", db])
     assert "Ancien" not in capsys.readouterr().out
+
+
+# ============================================================================= causes d'erreur (scan 94, données réelles)
+
+@pytest.mark.parametrize("message, cause", [
+    # N : le chemin contient un mot-clé, il ne doit pas décider de la cause
+    ("même fichier physique que C:\\Users\\c\\uv\\cache\\anthropic\\types\\gateway_timeout_error.py",
+     "même fichier par un autre chemin"),
+    ("même fichier physique que \\\\nas\\photos\\verrouillé.jpg", "même fichier par un autre chemin"),
+    ("même fichier physique que android://ABC123/DCIM/timeout.jpg", "même fichier par un autre chemin"),
+    ("FileNotFoundError: [Errno 2] No such file or directory: 'C:\\\\IE\\\\timeout[1].png'", "fichier disparu"),
+    ("[WinError 5] Accès refusé: 'C:\\\\ProgramData\\\\timeout'", "accès refusé"),
+    ("PermissionError: [WinError 5] Accès refusé: \"C:\\\\l'été\\\\timeout\"", "accès refusé"),
+    ("PermissionError: [Errno 13] Permission denied: '/tmp/l\\'x/timeout'", "accès refusé"),
+    # N : exiftool « File not found » = fichier disparu entre le parcours et la lecture
+    ("Error: File not found - C:/Users/c/Packages/TempState/TileCache.bin", "fichier disparu"),
+    # A : apostrophe française avant le chemin, mot-clé gardé
+    ("[WinError 21] Le périphérique n'est pas prêt: 'E:\\\\timeout'", "disque non prêt"),
+    ("[WinError 1117] La demande n'a pas pu être exécutée en raison d'une erreur d'E/S: 'D:\\\\timeout'",
+     "erreur disque (E/S)"),
+    ("RuntimeError: exiftool s'est arrêté", "exiftool arrêté"),
+    # N : les vrais délais restent des délais
+    ("TimeoutError: exiftool sans réponse après 60s", "délai dépassé"),
+    ("TimeoutExpired: Command 'adb' timed out after 600 seconds", "délai dépassé"),
+    ("illisible (verrouillé ? droits ?) : retenté au prochain scan", "illisible (verrouillé, droits)"),
+    # E : vide, absent, inconnu (même avec un mot-clé dans le chemin)
+    ("", "autre"), (None, "autre"), ("quelque chose d'inconnu - C:/a/timeout", "autre"),
+])
+def test_C_cause_ne_depend_pas_du_chemin(message, cause):
+    assert BL.categorie_erreur(message) == cause
+
+
+@pytest.mark.skipif(shutil.which("exiftool") is None, reason="exiftool absent")
+def test_C_export_erreurs_cause_d_un_alias_timeout(tmp_path):
+    """Bout en bout : un vrai lien dur nommé « timeout.py » sort en « même fichier par un autre chemin »."""
+    src = tmp_path / "src"
+    (src / "a").mkdir(parents=True)
+    (src / "a" / "timeout.py").write_text("x")
+    try:
+        os.link(src / "a" / "timeout.py", src / "timeout.py")
+    except OSError:
+        pytest.skip("liens durs indisponibles")
+    db = tmp_path / "i.db"
+    r = trier("scan", str(src), "--db", str(db))
+    assert r.returncode == 0, r.stdout + r.stderr
+    c = sqlite3.connect(db)
+    msgs = [m for (m,) in c.execute("SELECT message FROM errors WHERE stage='alias'")]
+    c.close()
+    assert msgs and all(BL.categorie_erreur(m) == "même fichier par un autre chemin" for m in msgs)

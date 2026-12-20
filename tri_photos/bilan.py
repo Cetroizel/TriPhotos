@@ -9,6 +9,7 @@ La base n'est jamais modifiée (connexion en lecture seule ; les lettres de disq
 notées, sans la mise à jour que font les autres commandes).
 """
 import os
+import re
 import sys
 import json
 import pathlib
@@ -49,9 +50,20 @@ def derniers_runs(db):
     return last
 
 
+# Chemins dans un message d'erreur, retirés avant la recherche des mots-clés :
+#  - entre guillemets ET commençant comme un chemin (repr Python : « [WinError 5] Accès refusé: 'C:\\x' ») ;
+#    une apostrophe française (« n'est pas prêt ») n'est donc pas prise pour un guillemet ;
+#  - sans guillemets, d'un lecteur « X:\ » / « X:/ », d'un « \\serveur » ou d'un « android:// » jusqu'à
+#    la fin du message (alias « même fichier physique que … », exiftool « File not found - … »).
+_CHEMINS = re.compile(r"'(?:/|[A-Za-z]:|\\\\)(?:[^'\\]|\\.)*'"
+                      r'|"(?:/|[A-Za-z]:|\\\\)(?:[^"\\]|\\.)*"'
+                      r"|(?:\b[A-Za-z]:[\\/]|\\\\|android://).*$")
+
+
 def categorie_erreur(m):
-    """Cause d'une erreur, en quelques mots, SANS le message (qui contient des chemins)."""
-    m = (m or "").lower()
+    """Cause d'une erreur, en quelques mots, SANS le message (qui contient des chemins).
+    Les chemins sont retirés AVANT la recherche des mots-clés : un fichier « timeout.py » n'est pas un délai."""
+    m = _CHEMINS.sub(" ", str(m or "")).lower()
     for k, lab in (("timeout", "délai dépassé"), ("sans réponse", "délai dépassé"),
                    ("s'est arrêté", "exiftool arrêté"),
                    ("format error", "format illisible"), ("not a valid", "format illisible"),
@@ -65,6 +77,7 @@ def categorie_erreur(m):
                    ("non lu par exiftool", "non lu par exiftool"),
                    ("no such file", "fichier disparu"), ("winerror 2]", "fichier disparu"),
                    ("winerror 3]", "fichier disparu"), ("filenotfound", "fichier disparu"),
+                   ("file not found", "fichier disparu"),
                    ("i/o", "erreur disque (E/S)"), ("winerror 1117", "erreur disque (E/S)"),
                    ("winerror 23]", "erreur disque (E/S)"), ("winerror 21]", "disque non prêt")):
         if k in m:
