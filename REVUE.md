@@ -156,8 +156,29 @@ garde) ; md5 de l'échantillon refusé en mode FIPS ; variables OneDrive du vrai
 Non retenu : remapper les tables du ménage à chaque changement de lettre (le refus est plus sûr) ; le lot
 qui saute un groupe plus grand que la limite (groupes de 3 au plus, limite d'au moins 50) ; le comptage
 `find | wc -l` du téléphone faussé par un retour à la ligne dans un nom (refus sûr) ; les doubles imports.
+Relecture de décembre 2026 (deux passes, tests `test_hostile.py` et `test_fable.py`) : `retirer` prenait le seul
+exemplaire d'une photo dont la source avait disparu ou était abîmée, puis conseillait de supprimer le dossier
+(source relue désormais, et `retirer --verifier`) ; il ignorait `inclure_toujours` ; `annuler` oubliait la source
+gardée d'une autre session ; `--remettre` refusé après un changement de lettre ; lien dur entre un dossier gardé et
+un dossier exclu jamais copié alors que le contrôle disait COMPLET (table `alias` ; un scan d'une ancienne version
+bloque COMPLET jusqu'au rescan) ; purge d'un compagnon sans sa photo ; média du téléphone sans empreinte absent de
+tout compte ; copie du téléphone disparue jamais refaite ; registre des contenus confiés disparu lu comme vide
+(double `contenus_confies.secours.tsv`, ligne `registre=` du marqueur) ; « Tout est revenu » après `abandonner` ;
+`restaurer` qui comparait une taille à elle-même. Dossiers sautés, archives, formats non gérés et cartes SD de
+téléphone sont annoncés. Relecture de ces corrections : le contrôle relit
+lui-même les liens durs d'un ancien scan (un plan d'avant la mise à jour disait encore COMPLET) ; lien dur dont
+l'autre nom a disparu ; `annuler` garde le seul exemplaire (source absente, changée ou débranchée : session encore
+active) ; une inscription ne recrée pas un registre disparu. Changement voulu : la purge garde la photo tant que
+son fichier de réglages n'est pas dans une sauvegarde prouvée (avant, la photo partait seule). Relecture de `appliquer`,
+`sauvegarde copier` et `verifier` : « PROUVÉE » compare maintenant la sauvegarde à la photothèque (INCOMPLÈTE sinon,
+« impossible de dire si tout y est » si elle est débranchée) ; une ancienne version abîmée reste signalée à chaque
+vérification ; un reste abîmé, sorti de la photothèque, ne bloque plus le verdict ; vérifier une copie du dossier de
+sauvegarde est refusé ; une source en lecture seule est copiée ; `appliquer` refuse de commencer une autre
+photothèque quand la vraie est débranchée (`--forcer`).
 
 ## 7. Limites connues (choix assumés)
+
+- Une carte SD de téléphone est signalée, jamais parcourue ; les archives (.zip…) sont comptées, jamais ouvertes.
 
 - Une base par ordinateur ; une photothèque appartient à la base qui l'a créée (`--reference` pour faire le
   ménage d'un autre PC en s'appuyant dessus, en lecture seule).

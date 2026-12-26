@@ -64,14 +64,16 @@ JUNK_NAMES = {"thumbs.db", "desktop.ini", ".ds_store", "ehthumbs.db", "picasa.in
 PHOTO_EXT = {".jpg", ".jpeg", ".jpe", ".jfif", ".heic", ".heif", ".hif", ".tif", ".tiff", ".mpo"}
 RAW_EXT = {".dng", ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".orf", ".rw2",
            ".raf", ".pef", ".srw", ".x3f", ".3fr", ".iiq", ".rwl", ".raw"}
-IMAGE_EXT = {".png", ".gif", ".bmp", ".webp", ".avif"}           # souvent PAS des photos
+IMAGE_EXT = {".png", ".gif", ".bmp", ".webp", ".avif", ".jxl"}           # souvent PAS des photos
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".avi", ".3gp", ".3g2", ".mkv", ".mts", ".m2ts", ".mpg",
-             ".mpeg", ".wmv", ".webm", ".hevc", ".vob", ".mod", ".tod"}
+             ".mpeg", ".wmv", ".webm", ".hevc", ".vob", ".mod", ".tod", ".flv"}
 AUDIO_EXT = {".m4a", ".m4b", ".aac", ".3ga", ".amr", ".mp3", ".wav", ".ogg", ".opus", ".flac", ".wma"}
 SIDECAR_EXT = {".xmp", ".aae", ".thm", ".lrv"}                    # .thm/.lrv : vignettes de caméras
 SOFTWARE_EXT = {".exe", ".dll", ".pak", ".so", ".dylib", ".jar", ".unity3d", ".assets",
                 ".sys", ".msi", ".pck", ".vpk", ".esp", ".bsa", ".uasset", ".wad"}
 MEDIA_EXT = PHOTO_EXT | RAW_EXT | IMAGE_EXT | VIDEO_EXT
+# Jamais ouverts ni classés, mais ANNONCÉS : ils peuvent contenir des photos (export Google Photos en .zip…)
+NON_GERES_EXT = {".zip", ".rar", ".7z", ".tar", ".tgz", ".gz", ".psd", ".psb", ".xcf", ".rm", ".rmvb"}
 
 MEDIA_KINDS = {"photo", "raw", "image", "video"}
 TO_IDENTIFY = "a_identifier"      # extension média, contenu non reconnu : exiftool tranche
@@ -133,6 +135,10 @@ def sniff_bytes(h):
         return {b"WEBP": "webp", b"AVI ": "avi", b"WAVE": "wav"}.get(h[8:12], "inconnu")
     if h[:4] in (b"II*\x00", b"MM\x00*"):
         return "tiff"            # TIFF et la plupart des RAW (CR2, NEF, ARW, DNG)
+    if h[:12] == b"\0\0\0\x0cJXL \r\n\x87\n":
+        return "jxl"             # (la forme nue, FF 0A, est trop courte pour décider : .jxl -> exiftool tranche)
+    if h[:4] == b"FLV\x01":
+        return "flv"
     if h[:4] == b"\x1aE\xdf\xa3":
         return "mkv"
     if h[:4] == b"\x00\x05\x16\x07":
@@ -174,10 +180,10 @@ EXPECTED_EXT = {
     "tiff": {".tif", ".tiff"} | RAW_EXT, "cr3": {".cr3"},
     "mp4": {".mp4", ".m4v", ".3gp", ".3g2", ".hevc"}, "mov": {".mov", ".qt"}, "avi": {".avi"},
     "mkv": {".mkv", ".webm"}, "mpegts": {".mts", ".m2ts", ".ts"}, "mpeg": {".mpg", ".mpeg", ".vob", ".mod", ".tod"},
-    "wmv": {".wmv", ".asf"},
+    "wmv": {".wmv", ".asf"}, "jxl": {".jxl"}, "flv": {".flv"},
 }
 VISUAL = {"jpeg": "photo", "heic": "photo", "cr3": "raw", "png": "image", "gif": "image",
-          "bmp": "image", "webp": "image", "avif": "image",
+          "bmp": "image", "webp": "image", "avif": "image", "jxl": "image", "flv": "video",
           "mp4": "video", "mov": "video", "avi": "video", "mkv": "video", "mpegts": "video",
           "mpeg": "video", "wmv": "video"}
 AUDIO_MAGIC = {"mp3", "m4a", "wav", "audio"}
@@ -415,6 +421,11 @@ CREATE INDEX IF NOT EXISTS ix_dir ON files(dir);
 CREATE INDEX IF NOT EXISTS ix_ident ON files(dev, ino, seen_run);
 CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, started TEXT, roots TEXT, finished TEXT);
 CREATE TABLE IF NOT EXISTS errors (run INTEGER, path TEXT, stage TEXT, message TEXT);
+CREATE TABLE IF NOT EXISTS alias (          -- autres chemins d'un fichier déjà dans « files » (liens durs)
+    path  TEXT PRIMARY KEY, root TEXT NOT NULL,
+    cible TEXT NOT NULL,                    -- files.path du même fichier physique
+    run   INTEGER NOT NULL
+);
 """
 
 
@@ -529,9 +540,10 @@ def log_error(db, run, path, stage, msg):
 
 
 def _migrer_runs(db):
-    """Colonnes ajoutées à « runs » : exclusions du scan et nombre de fichiers compté (reprise sans recompter)."""
+    """Colonnes ajoutées à « runs » : exclusions du scan, nombre de fichiers compté (reprise sans recompter), et
+    alias=1 si le scan note les autres chemins d'un même fichier (table alias)."""
     cols = {r[1] for r in db.execute("PRAGMA table_info(runs)")}
-    for col, typ in (("exclure", "TEXT"), ("total", "INTEGER")):
+    for col, typ in (("exclure", "TEXT"), ("total", "INTEGER"), ("alias", "INTEGER")):
         if col not in cols:
             db.execute(f"ALTER TABLE runs ADD COLUMN {col} {typ}")
     db.commit()
@@ -568,14 +580,59 @@ def exclusions_connues(db, roots):
     return out
 
 
-def present_rows(db):
-    """Fichiers présents = vus lors du dernier run TERMINÉ couvrant leur racine.
-    Permet de scanner D:\\ puis E:\\ en plusieurs fois sans que l'un efface l'autre."""
+def _derniers_runs(db):
+    """{racine : dernier run TERMINÉ qui la couvre (0 si aucun)}"""
     last = {}
     for r in db.execute("SELECT id, roots, finished FROM runs ORDER BY id"):
         for root in json.loads(r["roots"]):
             if r["finished"] or root not in last:
                 last[root] = r["id"] if r["finished"] else last.get(root, 0)
+    return last
+
+
+def autres_chemins(db):
+    """{chemin inventorié : [(autre chemin, racine)]} : le même fichier physique (lien dur), vu au dernier scan."""
+    last, out = _derniers_runs(db), defaultdict(list)
+    for r in db.execute("SELECT path, root, cible, run FROM alias ORDER BY path"):
+        if r["run"] >= last.get(r["root"], 0):
+            out[r["cible"]].append((r["path"], r["root"]))
+    return out
+
+
+def autres_noms(r, liens):
+    """Les lignes « files » que ce fichier aurait eues sous ses autres chemins."""
+    return [{**dict(r), "path": p, "root": root, "dir": os.path.dirname(p), "name": os.path.basename(p),
+             "ext": os.path.splitext(p)[1].lower()} for p, root in liens.get(r["path"], ())]
+
+
+def liens_orphelins(db, present):
+    """Liens durs dont le fichier inventorié n'est plus là (supprimé, puis sa racine rescannée sans l'autre) : l'autre
+    chemin existe peut-être toujours, mais aucune ligne « files » ne le porte."""
+    la = {r["path"] for r in present}
+    out = []
+    for cible, autres in autres_chemins(db).items():
+        if cible not in la:
+            r = db.execute("SELECT * FROM files WHERE path=?", (cible,)).fetchone()
+            out += [{"sha256": r["sha256"] if r else None, "path": p, "root": root} for p, root in autres]
+    return out
+
+
+def alias_non_notes(db):
+    """Nombre de liens durs vus par un scan encore valable, mais d'une version qui ne notait pas leurs chemins :
+    un lien rangé dans un dossier gardé a pu être confondu avec celui d'un dossier exclu."""
+    from .bilan import poids_erreur
+    if "alias" in {r[1] for r in db.execute("PRAGMA table_info(runs)")}:
+        vieux = {i for (i,) in db.execute("SELECT id FROM runs WHERE alias IS NULL")}
+    else:
+        vieux = {i for (i,) in db.execute("SELECT id FROM runs")}
+    return sum(poids_erreur(m) for i in vieux & set(_derniers_runs(db).values())
+               for (m,) in db.execute("SELECT message FROM errors WHERE run=? AND stage='alias'", (i,)))
+
+
+def present_rows(db):
+    """Fichiers présents = vus lors du dernier run TERMINÉ couvrant leur racine.
+    Permet de scanner D:\\ puis E:\\ en plusieurs fois sans que l'un efface l'autre."""
+    last = _derniers_runs(db)
     present, gone = [], []
     for r in db.execute("SELECT * FROM files"):
         (present if r["seen_run"] >= last.get(r["root"], 0) else gone).append(r)
@@ -696,8 +753,9 @@ def fichiers_parcourus(dirpath, filenames, db_files=frozenset()):
             if fn.lower() not in SKIP_FILES and os.path.normcase(os.path.join(dirpath, fn)) not in db_files]
 
 
-def prune(dirpath, dirnames, seen_dirs, excludes, log=None):
+def prune(dirpath, dirnames, seen_dirs, excludes, log=None, sautes=None):
     """Filtre les sous-dossiers à parcourir (mêmes règles pour le comptage et le parcours).
+    sautes : liste où noter les dossiers sautés où l'utilisateur a pu laisser des photos.
     Retourne False si dirpath lui-même est déjà vu (boucle)."""
     try:
         dst = os.stat(dirpath)
@@ -713,8 +771,12 @@ def prune(dirpath, dirnames, seen_dirs, excludes, log=None):
     for d in dirnames:
         full = os.path.join(dirpath, d)
         if d.lower() in SKIP_DIRS or os.path.normcase(full) in excludes:
+            if sautes is not None and d.lower() in SAUTES_ANNONCES and os.path.normcase(full) not in excludes:
+                sautes.append((full, SAUTES_ANNONCES[d.lower()]))
             continue
         if os.path.normcase(full) == travail or _cache_regenerable(full):
+            if sautes is not None and os.path.normcase(full) == travail:
+                sautes.append((full, SAUTE_TRAVAIL))
             continue
         if d == S.QUARANTAINE or S.is_marked_backup(full):    # quarantaine du ménage, sauvegarde : jamais
             continue
@@ -725,6 +787,23 @@ def prune(dirpath, dirnames, seen_dirs, excludes, log=None):
         keep.append(d)
     dirnames[:] = keep
     return True
+
+
+SAUTE_TRAVAIL = "travail\\ de l'outil"
+SAUTES_ANNONCES = {"$recycle.bin": "corbeille", ".trash": "corbeille", ".trashes": "corbeille",
+                   "node_modules": "node_modules"}
+
+
+def medias_dans_sautes(sautes):
+    """{sorte de dossier sauté : nombre de photos et vidéos d'après l'EXTENSION} (rien n'est ouvert)."""
+    out = Counter()
+    for top, sorte in sautes:
+        exts = MEDIA_EXT - IMAGE_EXT if sorte == "node_modules" else MEDIA_EXT     # (icônes des paquets : du bruit)
+        for dp, dns, fns in os.walk(top):
+            if sorte == SAUTE_TRAVAIL and dp == top:
+                dns[:] = [d for d in dns if not d.startswith("retires_")]      # mises à l'écart de « retirer »
+            out[sorte] += sum(os.path.splitext(f)[1].lower() in exts and not f.lower().startswith("$i") for f in fns)
+    return +out
 
 
 def count_files(roots, excludes, db_path=None):
@@ -774,9 +853,11 @@ def medias_desormais_sautes(db, run, roots):
             dernier[root] = r["id"]
     n = 0
     marks = ",".join("?" * len(roots))
-    kinds = sorted(MEDIA_KINDS | {TO_IDENTIFY})
-    for path, root, vu in db.execute(f"SELECT path, root, seen_run FROM files WHERE root IN ({marks}) AND seen_run<? "
+    kinds = sorted(MEDIA_KINDS | {TO_IDENTIFY, "audio", "cloud"})
+    for path, root, vu, kind in db.execute(f"SELECT path, root, seen_run, kind FROM files WHERE root IN ({marks}) AND seen_run<? "
                                      f"AND kind IN ({','.join('?' * len(kinds))})", (*roots, run, *kinds)):
+        if kind == "cloud" and os.path.splitext(path)[1].lower() not in MEDIA_EXT | AUDIO_EXT:
+            continue
         if vu >= dernier.get(root, 0) and _dans_un_dossier_saute(path, root):
             n += 1
     return n
@@ -793,7 +874,7 @@ def noter_alias(db, run, dirpath, alias):
                   f"vus par un autre chemin, ex. {alias[0][0]} = {alias[0][1]}")
 
 
-def walk(db, run, roots, db_path, total=None, excludes=frozenset()):
+def walk(db, run, roots, db_path, total=None, excludes=frozenset(), sautes=None):
     n_new = n_same = n_alias = n_media = 0
     db_files = fichiers_base(db_path)
     seen_dirs = set()
@@ -805,7 +886,7 @@ def walk(db, run, roots, db_path, total=None, excludes=frozenset()):
     for root in roots:
         for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
             if not prune(dirpath, dirnames, seen_dirs, excludes,
-                         log=lambda p, m: log_error(db, run, p, "walk", m)):
+                         log=lambda p, m: log_error(db, run, p, "walk", m), sautes=sautes):
                 continue
             alias_dossier = []                         # (chemin, chemin déjà vu) : une ligne par dossier
             for fn in fichiers_parcourus(dirpath, filenames, db_files):
@@ -821,16 +902,22 @@ def walk(db, run, roots, db_path, total=None, excludes=frozenset()):
                         continue
                     dev, ino = ident(st)
                     if st.st_ino:
-                        alias = db.execute("SELECT path FROM files WHERE dev=? AND ino=? AND seen_run=? AND path<>?",
+                        alias = db.execute("SELECT path, kind FROM files WHERE dev=? AND ino=? AND seen_run=? AND path<>?",
                                            (dev, ino, run, p)).fetchone()
                         if alias:                              # même fichier physique (lien dur, lecteur substitué…)
                             alias_dossier.append((p, alias["path"]))
+                            if alias["kind"] not in ("autre", "junk", "sidecar"):
+                                db.execute("INSERT OR REPLACE INTO alias (path, root, cible, run) VALUES (?,?,?,?)",
+                                           (p, root, alias["path"], run))
                             n_alias += 1
                             continue
                     birth = getattr(st, "st_birthtime", None)
                     if birth is None and IS_NT:
                         birth = st.st_ctime
+                    ext = os.path.splitext(fn)[1].lower()
                     old = db.execute("SELECT size, mtime, magic, kind FROM files WHERE path=?", (p,)).fetchone()
+                    if old and old["kind"] == "autre" and old["magic"] == "inconnu" and ext in MEDIA_EXT:
+                        old = None                             # format reconnu depuis (.jxl, .flv…) : à relire
                     if old and old["size"] == st.st_size and abs(old["mtime"] - st.st_mtime) < 1e-3 \
                             and old["magic"] is not None:
                         db.execute("UPDATE files SET seen_run=?, root=?, dev=?, ino=? WHERE path=?",
@@ -839,7 +926,6 @@ def walk(db, run, roots, db_path, total=None, excludes=frozenset()):
                         if old["kind"] in MEDIA_KINDS:
                             n_media += 1
                         continue
-                    ext = os.path.splitext(fn)[1].lower()
                     if is_cloud_placeholder(st):
                         magic, kind = None, "cloud"            # ne PAS ouvrir : déclencherait le téléchargement
                     else:
@@ -1063,7 +1149,7 @@ def cmd_scan(args):
     V.record(db, roots)                         # numéro de série du disque de chaque racine
     S.bump(db, "inventaire")                    # l'inventaire change : plans et contrôles antérieurs périmés
     connu = total_connu(db, roots)
-    cur = db.execute("INSERT INTO runs (started, roots, exclure) VALUES (?,?,?)",
+    cur = db.execute("INSERT INTO runs (started, roots, exclure, alias) VALUES (?,?,?,1)",
                      (datetime.now().isoformat(timespec="seconds"), json.dumps(roots),
                       json.dumps(sorted(excludes_orig))))
     run = cur.lastrowid
@@ -1089,7 +1175,13 @@ def cmd_scan(args):
     try:
         etape, t = "parcours", time.time()
         print("1/3 Parcours des dossiers")
-        walk(db, run, roots, args.db, total, excludes)
+        sautes = []
+        walk(db, run, roots, args.db, total, excludes, sautes)
+        dedans = medias_dans_sautes(sautes)
+        if dedans:
+            print("  ⓘ Dossiers sautés d'office qui contiennent des photos ou vidéos (d'après l'extension) : "
+                  + ", ".join(f"{k} {n}" for k, n in dedans.most_common())
+                  + ". Elles ne sont PAS inventoriées : s'il y en a à garder, mets-les ailleurs puis rescanne.")
         n_saute = medias_desormais_sautes(db, run, roots)
         if n_saute:
             print(f"  ⓘ {n_saute} média(s) vu(s) lors d'un scan précédent sont dans un dossier désormais sauté "

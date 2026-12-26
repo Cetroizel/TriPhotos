@@ -253,6 +253,11 @@ def remap_prefix(db, old, new, swap, tables, strict=False):
             nr = swap(rac, old, new) if rac else rac
             if nr != rac:
                 db.execute("UPDATE controles SET racine=? WHERE rowid=?", (nr, rowid))
+    if "alias" in tables:                             # autres chemins d'un même fichier (liens durs)
+        for p, r, c in db.execute("SELECT path, root, cible FROM alias").fetchall():
+            neuf = (swap(p, old, new), swap(r, old, new), swap(c, old, new))
+            if neuf != (p, r, c):
+                db.execute("UPDATE OR REPLACE alias SET path=?, root=?, cible=? WHERE path=?", (*neuf, p))
     if "journal" in tables:
         for rowid, s, d in db.execute("SELECT rowid, src, dest FROM journal WHERE src LIKE ? OR dest LIKE ?",
                                       (like, like)).fetchall():

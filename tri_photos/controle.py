@@ -44,7 +44,7 @@ LABELS = {
 }
 BLOCKING = ("reste", "autre_fichier", "invérifiable", "illisible")
 # médias laissés hors du plan : bloquants (ce sont peut-être des photos), sauf le contenu illisible
-NOT_BLOCKING_MISSING = ("extension média mais contenu illisible",)
+NOT_BLOCKING_MISSING = ("extension média mais contenu illisible", "archives et formats non gérés")
 
 
 def _ro(path):
@@ -99,6 +99,10 @@ def _run(args):
             info_warn.append(f"{n} {label} : laissés hors du plan, à garder")
         else:
             blocking_warn.append(f"{n} médias hors du plan : {label}")
+    # relu ici, et pas seulement dans le plan : un plan fait avant la mise à jour de l'outil n'en sait rien
+    vieux = C.I.alias_non_notes(db)
+    if vieux and not any(C.LIENS_ANCIENS in w for w in blocking_warn):
+        blocking_warn.append(f"{vieux} médias hors du plan : {C.LIENS_ANCIENS}")
     if "non_pris_en_compte" not in info:
         blocking_warn.append(f"plan fait avec une ancienne version : relance « {P.CMD} plan »")
 

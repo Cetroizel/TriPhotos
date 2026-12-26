@@ -178,6 +178,14 @@ def phone_folders(adb, wanted):
     if not entries or entries[-1] != END:
         raise AdbError("liste de /sdcard incomplète")
     out = [f"{SDCARD}/{e}" for e in entries[:-1] if e and e != "Android" and e.lower() not in PHONE_SKIP]
+    try:                                          # une carte SD ou une clé n'est PAS sous /sdcard : le dire
+        cartes = [e for e in adb.sh(f"ls -1A /storage/ ; echo {END}").splitlines()
+                  if re.fullmatch(r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}", e.strip())]
+    except Exception:                             # noqa: BLE001  (information seulement)
+        cartes = []
+    if cartes:
+        print(f"  ⚠ Ce téléphone a {len(cartes)} carte(s) SD ou clé(s) : elle n'est PAS parcourue, et le contrôle n'en "
+              "sait rien. Copie ses photos à part (lecteur de carte) avant de l'effacer.")
     return out + ANDROID_KEEP
 
 
@@ -377,8 +385,22 @@ def plan(db, phone, pc_sha, include_present=False, include_trash=False):
     """Un exemplaire par contenu absent du PC. Un contenu n'est « traité » que lorsqu'une copie a
     réussi ; sinon on essaie d'abord les chemins qui n'ont pas encore échoué."""
     db.executescript(COPY_SCHEMA)
-    status = {(r["src"], r["version"]): r["status"]
-              for r in db.execute("SELECT src, version, status FROM android_copies2")}
+    faites = {(r["src"], r["version"]): r["dest"]
+              for r in db.execute("SELECT src, version, dest FROM android_copies2 WHERE status='ok'")}
+
+    a_menage = db.execute("SELECT 1 FROM sqlite_master WHERE name='menage_fichiers'").fetchone()
+
+    def copie_la(r):
+        """La copie réussie existe-t-elle ENCORE ? (sur un disque débranché : supposée là, jamais refaite)"""
+        d = faites.get((r["path"], version(r)))
+        if d and a_menage and not r["sha256"] and db.execute(
+                "SELECT 1 FROM menage_fichiers WHERE src=? COLLATE NOCASE AND taille=? AND etat IN ('ecarte','purge')",
+                (d, r["size"])).fetchone():
+            return True                                  # écartée par le ménage : contenu confié, déjà au PC
+        try:
+            return bool(d) and (V.is_parked(d) or os.path.getsize(_S_.long_path(d)) == r["size"])
+        except OSError:
+            return False
     fails = Counter(r["src"] for r in db.execute("SELECT src FROM android_copies2 WHERE status<>'ok'"))
     kinds = COPY_KINDS | ({"corbeille"} if include_trash else set())
     groups = defaultdict(list)
@@ -387,7 +409,7 @@ def plan(db, phone, pc_sha, include_present=False, include_trash=False):
             groups[r["sha256"] or ("sans:" + r["path"])].append(r)
     todo, done = [], 0
     for rs in groups.values():
-        if any(status.get((r["path"], version(r))) == "ok" for r in rs):
+        if any(copie_la(r) for r in rs):
             done += 1
             continue
         if not include_present and rs[0]["sha256"] and rs[0]["sha256"] in pc_sha:

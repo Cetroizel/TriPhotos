@@ -1318,8 +1318,8 @@ def test_RT12_fichier_change_entre_verification_et_deplacement(tmp_path, monkeyp
     db, lib, travail, pv = _setup_retrait(tmp_path, monkeypatch)
     vrai = C._retrait_candidats
 
-    def puis_supprime(db_, sources):
-        cands, stats = vrai(db_, sources)
+    def puis_supprime(*a):
+        cands, stats = vrai(*a)
         os.remove(cands[0][0])                                   # disparu juste après la vérification
         return cands, stats
     monkeypatch.setattr(C, "_retrait_candidats", puis_supprime)
@@ -1334,13 +1334,13 @@ def test_RT13_deux_phototheques_meme_chemin_relatif(tmp_path, monkeypatch, capsy
     vrai = C._retrait_candidats
     lib2 = tmp_path / "Phototheque2"
 
-    def deux(db_, sources):
-        cands, stats = vrai(db_, sources)
-        d, sha, size, rac, _ = cands[0]
+    def deux(*a):
+        cands, stats = vrai(*a)
+        d, sha, size, rac, lignes = cands[0]
         d2 = os.path.join(str(lib2), os.path.relpath(d, rac))
         os.makedirs(os.path.dirname(d2))
         shutil.copy2(d, d2)
-        return [cands[0], (d2, sha, size, str(lib2), "")], stats
+        return [cands[0], (d2, sha, size, str(lib2), lignes)], stats
     monkeypatch.setattr(C, "_retrait_candidats", deux)
     monkeypatch.setattr(C, "_disque_absent", lambda db, racine, real: None)
     retirer(db, "--source", pv, "--appliquer")

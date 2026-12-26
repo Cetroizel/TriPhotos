@@ -84,7 +84,9 @@ def test_N1_preparer_ecarter_purger_avec_la_base_du_pc_perso(env, capsys, monkey
     monkeypatch.setattr("builtins.input", lambda *a: "PURGER 1")
     out = mg(env, capsys, "purger", "--lot", "1")
     assert "supprimés définitivement      6" in out
-    assert {k: v for k, v in snap(env.lib).items() if k in lib_before} == lib_before and snap(env.bk) == bk_before
+    from test_menage import sans_marqueur
+    assert {k: v for k, v in sans_marqueur(env.lib, snap(env.lib)).items() if k in lib_before} \
+        == sans_marqueur(env.lib, lib_before) and snap(env.bk) == bk_before
 
 
 def test_N2_la_base_de_reference_n_est_jamais_modifiee(env, capsys):

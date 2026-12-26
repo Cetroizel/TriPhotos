@@ -694,6 +694,9 @@ fichiers créés par la session :
 Les dossiers devenus vides sont retirés, sans jamais remonter au-dessus de la racine. Si une
 suppression échoue (fichier verrouillé), la session reste annulable : il suffit de relancer.
 
+Un fichier dont la **source** n'existe plus, a changé ou est sur un disque débranché n'est pas supprimé
+(« SEUL EXEMPLAIRE CONNU ») : rebranche le disque et relance la même commande, ou garde ces fichiers.
+
 ### Retirer les copies d'un dossier exclu après coup (`retirer`)
 
 Cas typique : un dossier (par exemple « Projets vidéo ») a été copié dans la photothèque avant d'être
@@ -704,6 +707,7 @@ touche **que** les copies venues de ce dossier.
 python trier.py retirer --source "E:\Images\Projets vidéo"               # simulation : rien ne bouge
 python trier.py retirer --source "E:\Images\Projets vidéo" --appliquer   # mise à l'écart
 python trier.py retirer --remettre "<dossier travail\retires_…>"          # tout remettre en place
+python trier.py retirer --verifier "<dossier travail\retires_…>"          # juste AVANT de le supprimer toi-même
 ```
 
 `--source` est répétable, et chaque dossier doit **déjà** figurer dans `exclure_dossiers` de tes règles
@@ -712,7 +716,10 @@ Une copie n'est mise à l'écart que si :
 
 - elle a été **créée** par une copie **réelle** (session non annulée) depuis l'un de ces dossiers ; les
   essais ne sont ni touchés ni bloquants ;
-- **aucune source gardée** ne compte dessus (une autre source qui l'a trouvée « déjà présente ») ;
+- **aucune source gardée** ne compte dessus (une autre source qui l'a trouvée « déjà présente », ou un
+  dossier de `inclure_toujours`) ;
+- une de ses **sources existe encore**, relue avec la même empreinte : sinon c'est peut-être le seul
+  exemplaire, et la photothèque le garde (« SEUL EXEMPLAIRE CONNU ») ;
 - elle n'était pas **en cours** de copie lors d'un arrêt brutal ;
 - son contenu n'a pas été **confié** par le ménage ;
 - elle est **intacte** (même taille et même empreinte qu'à la copie) : une copie retouchée depuis,
@@ -735,8 +742,9 @@ Les copies retirées sont aussitôt comptées « disparues » dans la base, et l
 **rescanne le disque de la photothèque (même racine que d'habitude, par exemple `E:\`), refais le plan,
 reprends la copie, puis `controle --complet`**. Un doublon de ces copies trouvé dans une source gardée (par
 exemple la même image dans une sauvegarde de téléphone) redevient alors « à classer » et est recopié à sa
-date : c'est voulu. Quand le contrôle est COMPLET et au bout de 7 jours, supprime toi-même le dossier
-`retires_…`. Une sauvegarde faite **avant** le retrait garde ces copies (la sauvegarde n'efface jamais rien).
+date : c'est voulu. Quand le contrôle est COMPLET et au bout de 7 jours, lance `retirer --verifier`
+sur le dossier `retires_…` : il relit un autre exemplaire de chaque fichier. Ne supprime ce dossier que s'il
+répond « SANS PERTE ». Une sauvegarde faite **avant** le retrait garde ces copies (la sauvegarde n'efface jamais rien).
 
 ---
 
@@ -1367,6 +1375,7 @@ pas sur un autre ordinateur : les chemins de la base y seraient faux.
 | `sauvegarde d'une AUTRE base TriPhotos` | Ce dossier appartient à une autre base (autre PC) : choisis-en un autre |
 | `pas encore PROUVÉ` (sauvegarde) | Redémarre Windows (« Redémarrer ») ou utilise `--debrancher`, puis relance `--verifier` |
 | `démarrage rapide` / `numéro de démarrage … pas lisible` | « Arrêter » ne vide pas la mémoire : utilise « Redémarrer », ou `--verifier --debrancher` |
+| `sauvegarde INCOMPLÈTE` | Des photos de la photothèque n'y sont pas encore : relance `sauvegarde <dossier>`, puis `--verifier` |
 | `sauvegarde ABÎMÉE` | Relance `sauvegarde <dossier>` (recopie, garde les copies abîmées dans `_versions`), puis `--verifier` ; si ça revient, le disque faiblit |
 | `Le disque de la sauvegarde a disparu pendant la vérification` | Câble ou alimentation : rebranche et relance ; rien n'a été noté « manquant » |
 | `manifeste … INCOMPLET` | Transfert incomplet : relance robocopy sur l'ancien ordinateur, puis `manifeste verifier` (section 15) |

@@ -562,6 +562,10 @@ def preconditions(db, lib):
     """Liste des raisons qui empêchent de préparer ou d'écarter (vide = OK)."""
     from .classer import plan_perime
     out = []
+    try:
+        S.confies(db, lib)
+    except S.RegistreIllisible as e:
+        out.append(f"registre des contenus confiés illisible ou disparu : {e}")
     if REF:
         out += _preconditions_ref(lib)
         return out + _lots_interrompus(db)
@@ -1342,6 +1346,12 @@ def cmd_remettre(args, db, out=print):
         sys.exit(f"Lot {lid} inconnu. Rien n'a été fait.")
     if lot["etat"] in ("PREPARE", "INVALIDE"):
         sys.exit(f"Le lot {lid} n'a jamais été écarté ({lot['etat']}) : rien à remettre.")
+    series = par_serie()
+    for f in db.execute("SELECT * FROM menage_fichiers WHERE lot=? AND etat='abandonne'", (lid,)).fetchall():
+        loc = ici(f, series)                             # le disque abandonné est revenu : ses fichiers aussi
+        if loc and loc[1] and _lex(loc[1]):
+            db.execute("UPDATE menage_fichiers SET etat='ecarte', raison='disque revenu', maj=? WHERE id=?", (_now(), f["id"]))
+    db.commit()
     rapprocher(db, out=out)
     rows = db.execute("""SELECT * FROM menage_fichiers WHERE lot=? AND etat IN ('ecarte','intention_retour',
                          'retour_bloque','anomalie') ORDER BY role DESC, src""", (lid,)).fetchall()
@@ -1358,7 +1368,9 @@ def cmd_remettre(args, db, out=print):
         sys.exit(f"Interrompu : relance « {P.CMD} menage remettre --lot {lid}{OPT} ».")
     left = db.execute(f"SELECT COUNT(*) FROM menage_fichiers WHERE lot=? AND etat IN ({','.join('?' * len(ACTIFS))})",
                       (lid, *ACTIFS)).fetchone()[0]
-    db.execute("UPDATE menage_lots SET etat=?, remis_le=? WHERE id=?", ("REMIS" if not left else "REMISE", _now(), lid))
+    perdus = db.execute("SELECT COUNT(*) FROM menage_fichiers WHERE lot=? AND etat='abandonne'", (lid,)).fetchone()[0]
+    db.execute("UPDATE menage_lots SET etat=?, remis_le=? WHERE id=?",
+               ("REMISE" if left else "ABANDONNE" if perdus else "REMIS", _now(), lid))
     db.commit()
     out(f"=== Lot {lid} : retour ===")
     labels = {"remis": "remis à leur place", "retour_bloque": "place d'origine occupée (rien écrasé)",
@@ -1368,7 +1380,10 @@ def cmd_remettre(args, db, out=print):
         out(f"  {labels.get(k, k):<40s} {n}")
     if left:
         out(f"⚠ {left} fichier(s) restent à l'écart : « {P.CMD} menage etat{OPT} » ; ils sont dans {S.QUARANTAINE}.")
-    else:
+    if perdus:
+        out(f"⚠ {perdus} fichier(s) abandonnés ne sont PAS revenus : leur disque n'est pas branché, ou leur copie à "
+            f"l'écart a disparu. Ne supprime pas {S.QUARANTAINE} ; si le disque revient, relance cette commande.")
+    if not left and not perdus:
         out("Tout est revenu à sa place.")
 
 
@@ -1503,13 +1518,20 @@ def cmd_purger(args, db, out=print, inp=None):
     c = Counter()
     gagne = 0
     try:
-        for f in rows:
-            why = _purger_un(db, ctx, series, f)
-            if why:
-                c[why] += 1
-            else:
-                c["supprimés"] += 1
-                gagne += f["taille"] or 0
+        for groupe in _groupes_purge(rows):
+            # tout le groupe est contrôlé AVANT d'en supprimer un membre ; chacun est relu encore juste avant sa
+            # suppression, et le premier refus arrête le groupe
+            refus = [_controler_purge(ctx, series, f)[0] for f in groupe] if len(groupe) > 1 else [None]
+            bloque = any(refus)
+            for i, f in enumerate(groupe):
+                why = (refus[i] or LIE) if bloque else _purger_un(db, ctx, series, f)
+                if why:
+                    c[why] += 1
+                    if not bloque:
+                        bloque, refus = True, [None] * len(groupe)
+                else:
+                    c["supprimés"] += 1
+                    gagne += f["taille"] or 0
     except KeyboardInterrupt:
         db.commit()
         sys.exit(f"Interrompu : ce qui est supprimé l'est, le reste est intact à l'écart. Relance « {P.CMD} menage "
@@ -1532,40 +1554,66 @@ def cmd_purger(args, db, out=print, inp=None):
             f"en place (« menage remettre --lot {lid}{OPT} ») ou corriger puis relancer la purge.")
 
 
-def _purger_un(db, ctx, series, f):
-    """Une suppression : relectures, intention, suppression, résultat. Renvoie la raison si le fichier est GARDÉ."""
+LIE = "va avec un fichier gardé (réglages, Live Photo)"
+
+
+def _groupes_purge(rows):
+    """Une photo, l'autre moitié de sa Live Photo et leurs compagnons : supprimés ensemble ou gardés ensemble."""
+    groupes = _groupes([f for f in rows if f["role"] == "media"])
+    chez = {f["id"]: g for g in groupes for f in g}
+    for f in rows:
+        if f["role"] != "media":
+            chez[f["parent"]].append(f) if f["parent"] in chez else groupes.append([f])
+    return groupes
+
+
+def _controler_purge(ctx, series, f):
+    """Toutes les relectures avant une suppression : (raison de GARDER, None) ou (None, (chemin, disque, état))."""
     loc = ici(f, series)
     if not loc:
-        return "disque absent"
+        return "disque absent", None
     _src, q = loc
     sha = f["sha"]
     if not sha:
-        return "empreinte inconnue"
+        return "empreinte inconnue", None
     mq = series.get(f["serie"])
     att = S.attributs_refuses(q, mq)
     if att:
-        return f"copie à l'écart : {att}"
+        return f"copie à l'écart : {att}", None
     if f["role"] == "media":
         g = ctx.garant_relu(sha, (q,))
         if not g:
-            return "contenu absent de la photothèque (relu)"
+            return "contenu absent de la photothèque (relu)", None
     else:                                              # compagnon : son archive dans la photothèque (lettre actuelle)
         g = _archive_ici(ctx, f)
         if not (g and not S.attributs_refuses(g, ctx.lib) and _sha_ok(g, sha) and not _meme_fichier(g, q)):
-            return "archive du compagnon absente ou différente"
+            return "archive du compagnon absente ou différente", None
     if not ctx.sauvegarde_relue(sha, (q, g), (g,)):
         return ("pas encore dans une sauvegarde prouvée (refais « sauvegarde » puis « --verifier »)"
-                if f["role"] != "media" else "copie de la sauvegarde absente ou différente (relue)")
+                if f["role"] != "media" else "copie de la sauvegarde absente ou différente (relue)"), None
     # la copie à l'écart est relue EN DERNIER, et ne doit plus bouger jusqu'à sa suppression
     try:
         st1 = os.lstat(S.long_path(q))
         ok = _sha_ok(q, sha)
         st2 = os.lstat(S.long_path(q))
     except OSError:
-        return "copie à l'écart illisible"
-    sig = lambda st: (st.st_size, st.st_mtime_ns, st.st_ino)      # noqa: E731
-    if not ok or sig(st1) != sig(st2):
-        return "copie à l'écart différente ou modifiée pendant la relecture"
+        return "copie à l'écart illisible", None
+    if not ok or _sig(st1) != _sig(st2):
+        return "copie à l'écart différente ou modifiée pendant la relecture", None
+    return None, (q, mq, _sig(st2))
+
+
+def _sig(st):
+    return st.st_size, st.st_mtime_ns, st.st_ino
+
+
+def _purger_un(db, ctx, series, f):
+    """Une suppression : relectures, intention, suppression, résultat. Renvoie la raison si le fichier est GARDÉ."""
+    why, vu = _controler_purge(ctx, series, f)
+    if why:
+        return why
+    q, mq, sig2 = vu
+    sha = f["sha"]
     ff = dict(f)
     ff["monture"] = mq
     with Critique():
@@ -1574,7 +1622,7 @@ def _purger_un(db, ctx, series, f):
         try:
             _journal(ff, _base_of(q, f), f["lot"], q, "intention_purge")
             st3 = os.lstat(S.long_path(q))
-            if sig(st3) != sig(st2) or S.attributs_refuses(q, mq):
+            if _sig(st3) != sig2 or S.attributs_refuses(q, mq):
                 raise OSError("modifié juste avant la suppression")
             supprimer_verrouille(q, sha)
         except OSError as e:
@@ -1600,16 +1648,16 @@ def _absents(db, lib, complet=False):
     """Contenus confiés qui ne sont plus dans la photothèque : {sha: taille}."""
     ctx = Ctx(db, lib)
     conf = S.confies(db, lib)
-    tailles = dict(db.execute("SELECT sha, taille FROM contenus_confies").fetchall())
+    tailles = {**S.taille_confiee(lib), **dict(db.execute("SELECT sha, taille FROM contenus_confies").fetchall())}
     out = {}
     for sha in conf:
         ok = False
         for g in ctx.garants.get(sha, []):
             try:
-                if complet:
+                if complet or tailles.get(sha) is None:        # taille inconnue : seule l'empreinte prouve
                     ok = _sha_ok(g, sha)
                 else:
-                    ok = os.path.getsize(S.long_path(g)) == tailles.get(sha, os.path.getsize(S.long_path(g)))
+                    ok = os.path.getsize(S.long_path(g)) == tailles[sha]
             except OSError:
                 ok = False
             if ok:
@@ -1710,7 +1758,7 @@ def cmd_renoncer(args, db, out=print, inp=None):
 
 def cmd_abandonner(args, db, out=print, inp=None):
     """Le disque d'un lot est perdu : ses fichiers sont notés « abandonnés » pour débloquer le ménage.
-    Rien n'est supprimé (s'il revient, « menage adopter » reprend sa quarantaine)."""
+    Rien n'est supprimé (s'il revient, « menage remettre » ramène ses fichiers)."""
     inp = inp or input
     lid = args.lot
     lot = db.execute("SELECT * FROM menage_lots WHERE id=?", (lid,)).fetchone()
@@ -1722,7 +1770,7 @@ def cmd_abandonner(args, db, out=print, inp=None):
     if not rows:
         sys.exit("Tous les disques de ce lot sont branchés : rien à abandonner (utilise remettre). Rien n'a été modifié.")
     out(f"{len(rows)} fichier(s) du lot {lid} sont sur un disque absent. Ils seront notés « abandonnés » : rien n'est "
-        "supprimé ; si ce disque revient, « menage adopter » reprendra sa quarantaine.")
+        f"supprimé ; si ce disque revient, « {P.CMD} menage remettre --lot {lid}{OPT} » les remettra en place.")
     if inp(f"Tape ABANDONNER {lid} pour confirmer : ").strip() != f"ABANDONNER {lid}":
         sys.exit("Abandon : rien n'a été modifié.")
     for f in rows:
@@ -1877,6 +1925,8 @@ def main(argv=None):
     REF = None
     try:
         return _main(args)
+    except S.RegistreIllisible as e:
+        sys.exit(f"Arrêt : le registre des contenus confiés est illisible ou a disparu ({e}).")
     finally:
         if REF is not None:
             try:

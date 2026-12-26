@@ -332,13 +332,72 @@ def _append(path, lines):
         os.fsync(f.fileno())
 
 
+REGISTRE_SECOURS = "contenus_confies.secours.tsv"       # double du registre, même dossier
+_ANNONCE = "registre=" + REGISTRE                         # ligne du marqueur : un registre a existé ici
+
+
+def _inscrire(racine, lignes):
+    """Ajoute au registre ET à son double, puis note dans le marqueur qu'un registre existe : s'ils disparaissent
+    tous les deux, on refuse de supprimer au lieu de croire que rien n'a été confié."""
+    p, d = registre_path(racine), os.path.join(racine, DOSSIER_OUTIL)
+    secours = os.path.join(d, REGISTRE_SECOURS)
+    _etats_registre(d)                                    # disparus tous les deux : refuse, ne repart pas de zéro
+    for a, b in ((p, secours), (secours, p)):             # l'un manque (ancienne version, supprimé) : refait d'abord
+        if os.path.exists(a) and not os.path.exists(b):
+            tmp = b + ".part"                             # jamais un double à moitié recopié sous son vrai nom
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            with open(a, encoding="utf-8-sig", errors="replace") as f:
+                _append(tmp, [x.rstrip("\r\n") for x in f if x.strip()])
+            os.rename(tmp, b)
+    _append(p, lignes)
+    _append(secours, lignes)
+    m = os.path.join(d, MARQUEUR_P)
+    if os.path.exists(m) and not _registre_annonce(d):
+        _append(m, [_ANNONCE])
+
+
+def _registre_annonce(dossier):
+    try:
+        with open(os.path.join(dossier, MARQUEUR_P), encoding="utf-8-sig", errors="replace") as f:
+            return any(x.strip() == _ANNONCE for x in f)
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        raise RegistreIllisible(f"{dossier} : {type(e).__name__}")
+
+
+def _etats_registre(dossier):
+    """{empreinte: état} d'un dossier _TriPhotos : le registre, complété par son double."""
+    a, b = os.path.join(dossier, REGISTRE), os.path.join(dossier, REGISTRE_SECOURS)
+    if not os.path.exists(a) and not os.path.exists(b) and _registre_annonce(dossier):
+        raise RegistreIllisible(f"{a} : disparu, ainsi que son double. Remets-le depuis la sauvegarde de la photothèque "
+                                f"(ou, si tu acceptes d'oublier ces protections, retire la ligne « {_ANNONCE} » de {MARQUEUR_P})")
+    return {**_read_registre(b), **_read_registre(a)}
+
+
+def taille_confiee(racine):
+    """{empreinte: taille} d'après le registre du disque (contenus confiés par une autre base)."""
+    out = {}
+    for nom in (REGISTRE_SECOURS, REGISTRE):
+        try:
+            with open(os.path.join(racine, DOSSIER_OUTIL, nom), encoding="utf-8-sig", errors="replace") as f:
+                for x in f:
+                    c = x.rstrip("\r\n").split("\t")
+                    if len(c) >= 2 and _SHA.fullmatch(c[0]) and c[1].isdigit():
+                        out[c[0]] = int(c[1])
+        except OSError:
+            pass
+    return out
+
+
 def confier(db, racine, items, lot):
     """Inscrit des contenus (sha, taille) : fichier sur le disque de la photothèque D'ABORD, puis base.
     Ne valide PAS la transaction de l'appelant (le schéma est créé à l'ouverture de la base)."""
     if not items:
         return
     now = datetime.now().isoformat(timespec="seconds")
-    _append(registre_path(racine), [f"{sha}\t{taille}\t{lot}\t{now}" for sha, taille in items])
+    _inscrire(racine, [f"{sha}\t{taille}\t{lot}\t{now}" for sha, taille in items])
     db.executemany("""INSERT INTO contenus_confies (sha, taille, lot, date, etat) VALUES (?,?,?,?,'confie')
                       ON CONFLICT(sha) DO UPDATE SET etat='confie', lot=excluded.lot, date=excluded.date""",
                    [(s, t, lot, now) for s, t in items])
@@ -347,7 +406,7 @@ def confier(db, racine, items, lot):
 def renoncer(db, racine, shas):
     """L'utilisateur renonce volontairement à des contenus : écrit dans le fichier ET la base."""
     now = datetime.now().isoformat(timespec="seconds")
-    _append(registre_path(racine), [f"RENONCE\t{sha}\t{now}" for sha in shas])
+    _inscrire(racine, [f"RENONCE\t{sha}\t{now}" for sha in shas])
     db.executemany("UPDATE contenus_confies SET etat='renonce', date=? WHERE sha=?", [(now, s) for s in shas])
 
 
@@ -380,7 +439,7 @@ def confies(db, racine=None, extra_dirs=()):
     except Exception as e:                               # noqa: BLE001
         raise RegistreIllisible(f"base : {type(e).__name__}")
     for d in ([os.path.join(racine, DOSSIER_OUTIL)] if racine else []) + list(extra_dirs):
-        out |= {s for s, st in _read_registre(os.path.join(d, REGISTRE)).items() if st == "confie"}
+        out |= {s for s, st in _etats_registre(d).items() if st == "confie"}
     return out
 
 

@@ -838,3 +838,89 @@ def test_V3_points_d_analyse_ordinaires_copies(monkeypatch, tmp_path):
     monkeypatch.setattr(B.os, "lstat", lambda p, *a, **k: SimpleNamespace(
         st_mode=stat.S_IFDIR, st_file_attributes=0x400, st_reparse_tag=0xA0000003))
     assert B._est_lien(str(tmp_path)) is True                          # jonction
+
+
+# ----------------------------------------------------------------------------- relecture de décembre 2026
+
+def _premiere_photo(env):
+    return next(os.path.join(dp, f) for dp, _, fs in sorted(os.walk(env.lib)) for f in sorted(fs)
+                if f.lower().endswith(".jpg"))
+
+
+def _abimer(p):
+    b = bytearray(open(p, "rb").read())
+    b[len(b) // 2] ^= 0xFF
+    open(p, "wb").write(bytes(b))
+
+
+def _verdict(out):
+    return next(x for x in out.splitlines() if x.startswith("VERDICT"))
+
+
+def test_R1_copie_interrompue_jamais_prouvee(env, capsys, monkeypatch):
+    vrai, n = B.copier, []
+
+    def coupe(src, dst):
+        n.append(1)
+        if len(n) >= 2:
+            raise KeyboardInterrupt
+        return vrai(src, dst)
+    with monkeypatch.context() as m:
+        m.setattr(B, "copier", coupe)
+        with pytest.raises(SystemExit):
+            B.main([env.bk, "--db", env.db])
+    assert "Pour la prouver" not in capsys.readouterr().out
+    monkeypatch.setenv("TRIPHOTOS_BOOT", "2001")
+    assert "INCOMPLÈTE" in _verdict(sv(env, capsys, "--verifier", env.bk))
+    sv(env, capsys, env.bk)
+    monkeypatch.setenv("TRIPHOTOS_BOOT", "2002")
+    assert "PROUVÉE" in _verdict(sv(env, capsys, "--verifier", env.bk))
+
+
+def test_R2_phototheque_qui_a_grandi_depuis(env, capsys, monkeypatch):
+    sv(env, capsys, env.bk)
+    p = _premiere_photo(env)
+    with open(os.path.join(os.path.dirname(p), "neuve.jpg"), "wb") as f:
+        f.write(open(p, "rb").read() + b"x")
+    monkeypatch.setenv("TRIPHOTOS_BOOT", "2001")
+    assert "INCOMPLÈTE" in _verdict(sv(env, capsys, "--verifier", env.bk))
+
+
+def test_R3_ancienne_version_abimee_signalee_a_chaque_fois(env, capsys, monkeypatch):
+    sv(env, capsys, env.bk)
+    p = _premiere_photo(env)
+    bon = open(p, "rb").read()
+    open(p, "wb").write(bon[: len(bon) // 2])
+    assert "peut-être ABÎMÉES" in sv(env, capsys, env.bk)
+    v = next(os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(env.bk, "_versions")) for f in fs)
+    assert open(v, "rb").read() == bon
+    _abimer(v)
+    for boot in ("2001", "2002", "2003"):
+        monkeypatch.setenv("TRIPHOTOS_BOOT", boot)
+        out = sv(env, capsys, "--verifier", env.bk)
+        assert "anciens fichiers ABÎMÉS" in out and "Sauf les anciens fichiers" in _verdict(out)
+        sv(env, capsys, env.bk)
+
+
+def test_R4_reste_abime_hors_phototheque_a_une_issue(env, capsys, monkeypatch):
+    sv(env, capsys, env.bk)
+    p = _premiere_photo(env)
+    os.remove(p)
+    _abimer(os.path.join(env.bk, "Phototheque", os.path.relpath(p, env.lib)))
+    monkeypatch.setenv("TRIPHOTOS_BOOT", "2001")
+    out = sv(env, capsys, "--verifier", env.bk)
+    assert "anciens fichiers ABÎMÉS" in out and "PROUVÉE" in _verdict(out)
+    autre = os.path.join(env.bk, "Phototheque", os.path.relpath(_premiere_photo(env), env.lib))
+    _abimer(autre)                                                # encore dans la photothèque : vraie alerte
+    assert "ABÎMÉE." in _verdict(sv(env, capsys, "--verifier", env.bk))
+
+
+def test_R5_verifier_une_copie_du_dossier_de_sauvegarde(env, capsys, monkeypatch):
+    import shutil
+    sv(env, capsys, env.bk)
+    double = os.path.join(os.path.dirname(env.bk), "Double")
+    shutil.copytree(env.bk, double)
+    monkeypatch.setenv("TRIPHOTOS_BOOT", "2001")
+    with pytest.raises(SystemExit) as e:
+        B.main(["--verifier", double, "--db", env.db])
+    assert "COPIE de la sauvegarde" in str(e.value)

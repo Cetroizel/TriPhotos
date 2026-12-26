@@ -566,7 +566,8 @@ def cmd_copier(args, db, out=print, inp=None):
     out(f"  copiés maintenant             {c['copies']}")
     out(f"  déjà présents, identiques     {c['deja']}")
     if c["versions"]:
-        out(f"  anciennes versions gardées    {c['versions']}   (photos modifiées depuis : l'ancienne est dans {VERSIONS})")
+        out(f"  anciennes versions gardées    {c['versions']}   (photos modifiées depuis : l'ancienne est dans {VERSIONS})\n"
+            f"      Si tu ne les as pas modifiées toi-même, elles sont peut-être ABÎMÉES : « {P.CMD} controle --complet{OPT} »")
     if c["alterees"]:
         out(f"  copies abîmées mises de côté  {c['alterees']}   (recopiées depuis la photothèque)")
     if missing_P:
@@ -593,10 +594,10 @@ def cmd_copier(args, db, out=print, inp=None):
         out("Cette sauvegarde est sur un autre disque physique : elle pourra compter pour le ménage, une fois PROUVÉE.")
     else:
         out(f"⚠ Cette sauvegarde est faite, mais NE COMPTE PAS pour le ménage : {raison}.")
-    out("Pour la prouver : redémarre Windows (« Redémarrer », pas « Arrêter »), OU débranche puis rebranche ce disque\n"
-        f"quand la commande te le demandera, puis : {P.CMD} sauvegarde --verifier \"{cible}\"{OPT}")
     if interrupted:
         sys.exit(130)
+    out("Pour la prouver : redémarre Windows (« Redémarrer », pas « Arrêter »), OU débranche puis rebranche ce disque\n"
+        f"quand la commande te le demandera, puis : {P.CMD} sauvegarde --verifier \"{cible}\"{OPT}")
 
 
 def _alerte_confies(db, lib, shas_P, out):
@@ -652,6 +653,24 @@ def attendre_debranchement(cible, out=print, inp=input, poll=1.0, timeout=600, l
         time.sleep(poll)
 
 
+def _pas_a_jour(db, sid, lib):
+    """Fichiers de la photothèque ABSENTS de cette sauvegarde, ou changés depuis la dernière copie : ce qu'une
+    relecture du seul contenu de la sauvegarde ne peut pas voir."""
+    lignes = {os.path.normcase(r[0]): r for r in db.execute(
+        "SELECT rel, taille, mtime_src, etat FROM sauvegarde_fichiers WHERE sauvegarde=?", (sid,))}
+    n, errs = 0, []
+    for relp, full in _walk(lib, errs):
+        r = lignes.get(os.path.normcase(os.path.join(MIROIR, relp)))
+        try:
+            st = os.stat(full)
+        except OSError:
+            n += 1
+            continue
+        if not r or r[3] == "a_refaire" or r[1] != st.st_size or r[2] != st.st_mtime:
+            n += 1
+    return n + len(errs)
+
+
 def cmd_verifier(args, db, out=print, inp=input, debrancher=attendre_debranchement):
     cible = S.chemin_saisi(args.dossier)
     m = lire_marqueur(cible)
@@ -659,14 +678,29 @@ def cmd_verifier(args, db, out=print, inp=input, debrancher=attendre_debrancheme
         sys.exit(f"{cible} n'est pas une sauvegarde TriPhotos (marqueur {S.MARQUEUR_SAUVEGARDE} absent). "
                  "Rien n'a été fait.")
     sid = m["sauvegarde"]
-    row = db.execute("SELECT phototheque FROM sauvegardes WHERE id=?", (sid,)).fetchone()
+    row = db.execute("SELECT phototheque, cible, copie_complete FROM sauvegardes WHERE id=?", (sid,)).fetchone()
     if not row:
         sys.exit("Cette sauvegarde est inconnue de cette base (autre base, ou base restaurée plus ancienne) : relance "
                  f"d'abord « {P.CMD} sauvegarde \"{cible}\"{OPT} », qui la reprend. Rien n'a été fait.")
+    connues = retrouver(db, sid, row[1])
+    if connues and os.path.normcase(os.path.realpath(cible)) not in {
+            os.path.normcase(os.path.realpath(c)) for c in connues}:
+        sys.exit(f"{cible} est une COPIE de la sauvegarde {connues[0]} (même marqueur) : la relire ne prouverait rien "
+                 "sur la vraie. Rien n'a été vérifié. Vérifie la vraie, ou fais une nouvelle sauvegarde dans un dossier vide.")
+    lib = row[0]
+    lib_la = bool(lib) and os.path.isdir(lib)
+
+    def reste(rel):
+        """Gardé en plus de la photothèque (ancienne version, ou fichier qui n'y est plus) : aucune copie à refaire."""
+        return rel.startswith(VERSIONS + os.sep) or (
+            lib_la and rel.startswith(MIROIR + os.sep)
+            and not os.path.lexists(S.long_path(os.path.join(lib, rel.split(os.sep, 1)[1]))))
     rows = db.execute("""SELECT rel, taille, sha, boot_copie, etat, preuve FROM sauvegarde_fichiers WHERE sauvegarde=?
                          ORDER BY rel""", (sid,)).fetchall()
     # copies abîmées déjà mises de côté (remplacées par une bonne copie) : plus rien à prouver
-    rows = [r for r in rows if not (r[4] in ("alteree", "illisible") and r[0].startswith(VERSIONS + os.sep))]
+    # (reconnues à leur dossier : une ancienne version qui s'abîme SUR PLACE reste signalée à chaque vérification)
+    rows = [r for r in rows if not (r[4] in ("alteree", "illisible") and r[0].startswith(VERSIONS + os.sep)
+                                    and r[0].split(os.sep)[1].endswith(("_alteree", "_illisible")))]
     if args.nouveaux:
         rows = [r for r in rows if r[5] is None]
     boot = S.boot_id()
@@ -707,7 +741,7 @@ def cmd_verifier(args, db, out=print, inp=input, debrancher=attendre_debrancheme
     from .inventaire import Progress
     total = sum(r[1] or 0 for r in rows)
     prog = Progress("vérification", total=len(rows), total_bytes=total or None)
-    c = {"ok": 0, "non_prouves": 0, "alteres": 0, "manquants": 0, "versions_manquantes": 0}
+    c = {"ok": 0, "non_prouves": 0, "alteres": 0, "manquants": 0, "versions_manquantes": 0, "restes_abimes": 0}
     marker = os.path.join(cible, S.MARQUEUR_SAUVEGARDE)
     bad = []
     now = _now()
@@ -725,14 +759,14 @@ def cmd_verifier(args, db, out=print, inp=input, debrancher=attendre_debrancheme
                 etat_err = "manquant" if isinstance(e, FileNotFoundError) else "illisible"
                 db.execute("UPDATE sauvegarde_fichiers SET etat=?, verifie_le=NULL, preuve=NULL "
                            "WHERE sauvegarde=? AND rel=?", (etat_err, sid, rel))
-                if rel.startswith(VERSIONS + os.sep):
+                if reste(rel):
                     c["versions_manquantes"] += 1
                 else:
                     c["manquants"] += 1
                 bad.append(f"{rel} ({etat_err})")
                 continue
             if got != sha:
-                c["alteres"] += 1
+                c["restes_abimes" if reste(rel) else "alteres"] += 1
                 bad.append(f"{rel} (contenu différent)")
                 db.execute("UPDATE sauvegarde_fichiers SET etat='alteree', verifie_le=NULL, preuve=NULL "
                            "WHERE sauvegarde=? AND rel=?", (sid, rel))
@@ -775,9 +809,11 @@ def cmd_verifier(args, db, out=print, inp=input, debrancher=attendre_debrancheme
                     inconnus += 1
     db.commit()
 
-    lib = row[0]
-    compte, raison = evaluer(lib, cible) if lib and os.path.isdir(lib) else (False, "photothèque introuvable")
-    complete = not (c["alteres"] or c["manquants"] or c["non_prouves"]) and not args.nouveaux
+    compte, raison = evaluer(lib, cible) if lib_la else (False, "photothèque introuvable")
+    pas_a_jour = _pas_a_jour(db, sid, lib) if lib_la else 0
+    incomplete = bool(pas_a_jour) or not row[2]
+    complete = lib_la and not incomplete and not args.nouveaux and not (
+        c["alteres"] or c["manquants"] or c["non_prouves"] or c["restes_abimes"])
     db.execute("UPDATE sauvegardes SET verifiee_le=?, preuve=?, verif_complete=?, compte=?, raison=? WHERE id=?",
                (now, preuve, int(complete), int(compte), raison or None, sid))
     S.bump(db, "sauvegarde")
@@ -794,6 +830,10 @@ def cmd_verifier(args, db, out=print, inp=input, debrancher=attendre_debrancheme
     if c["versions_manquantes"]:
         out(f"  ⚠ anciennes versions disparues/illisibles {c['versions_manquantes']}   (supprimées à la main ? leur "
             "contenu n'est plus compté comme sauvegardé)")
+    if c["restes_abimes"]:
+        out(f"  ⚠ anciens fichiers ABÎMÉS             {c['restes_abimes']}   (gardés en plus : anciennes versions, ou "
+            "photos sorties de la photothèque ;\n      leur contenu n'est plus compté comme sauvegardé, et rien ne peut le "
+            "refaire d'ici)")
     if adoptees:
         out(f"  anciennes versions reprises           {adoptees}   (rangées juste avant une coupure ; à prouver "
             "à la prochaine vérification)")
@@ -807,12 +847,21 @@ def cmd_verifier(args, db, out=print, inp=input, debrancher=attendre_debrancheme
     if c["alteres"] or c["manquants"]:
         out(f"VERDICT : sauvegarde ABÎMÉE. Relance « {P.CMD} sauvegarde \"{cible}\"{OPT} » : elle recopie ce qui manque et "
             "range les copies abîmées dans _versions (rien n'est effacé). Puis vérifie le disque (il faiblit ?).")
+    elif incomplete:
+        out("VERDICT : sauvegarde INCOMPLÈTE. Ce qu'elle contient est intact, mais "
+            + (f"{pas_a_jour} fichier(s) de la photothèque n'y sont pas, ou ont changé depuis" if pas_a_jour
+               else "sa dernière copie n'est pas allée au bout")
+            + f" :\n  relance « {P.CMD} sauvegarde \"{cible}\"{OPT} », puis la vérification.")
     elif c["non_prouves"]:
         out("VERDICT : contenu identique, mais pas encore PROUVÉ pour tout (voir ci-dessus).")
     elif args.nouveaux:
         out("VERDICT : les nouveaux fichiers sont prouvés.")
+    elif not lib_la:
+        out("VERDICT : ce que contient la sauvegarde est PROUVÉ, mais la photothèque n'est pas branchée : impossible de "
+            "dire si tout y est.")
     else:
-        out("VERDICT : sauvegarde PROUVÉE (tout a été relu depuis le disque).")
+        out("VERDICT : sauvegarde PROUVÉE (tout a été relu depuis le disque)."
+            + (" Sauf les anciens fichiers abîmés ci-dessus : vérifie le disque (il faiblit ?)." if c["restes_abimes"] else ""))
     if not compte:
         out(f"⚠ Elle NE COMPTE PAS pour le ménage : {raison}.")
 

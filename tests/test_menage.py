@@ -717,6 +717,14 @@ def _qfiles(env):
     return [os.path.join(dp, f) for dp, _, fs in os.walk(lot_dir) for f in fs if f != "index.csv"]
 
 
+def sans_marqueur(d, snap):
+    """La photothèque sans son marqueur, qui gagne une ligne quand un registre de contenus confiés est créé."""
+    m = os.path.join(S.DOSSIER_OUTIL, S.MARQUEUR_P)
+    txt = open(os.path.join(d, m), encoding="utf-8").read()
+    assert txt.startswith("Photothèque TriPhotos.") and "\nbase=" in txt and txt.count(S._ANNONCE) <= 1
+    return {k: v for k, v in snap.items() if k != m}
+
+
 def test_P1_purge_apres_le_delai_tout_relu_puis_supprime(env, capsys, monkeypatch):
     before = files(env)
     lib_before, bk_before = snapshot(env.lib), snapshot(env.bk)
@@ -725,7 +733,8 @@ def test_P1_purge_apres_le_delai_tout_relu_puis_supprime(env, capsys, monkeypatc
     assert "supprimés définitivement      6" in out
     assert _qfiles(env) == [] and files(env) == {}
     assert snapshot(env.lib) == {k: v for k, v in snapshot(env.lib).items()}       # photothèque intacte…
-    assert {k: v for k, v in snapshot(env.lib).items() if k in lib_before} == lib_before
+    assert {k: v for k, v in sans_marqueur(env.lib, snapshot(env.lib)).items() if k in lib_before} \
+        == sans_marqueur(env.lib, lib_before)
     assert snapshot(env.bk) == bk_before                                           # …sauvegarde intacte
     assert set(before.values()) <= S.confies(sqlite3.connect(env.db), env.lib)
     assert lot_etat(env, 1) == "PURGE"
@@ -781,15 +790,16 @@ def test_P7_compagnon_pas_encore_sauvegarde_reste_a_l_ecart(env, capsys, monkeyp
     open(os.path.join(env.src, "DCIM", "IMG_A.xmp"), "w").write("réglages")
     _ecarte(env, capsys, monkeypatch)
     out = mg(env, capsys, "purger", "--lot", "1")
-    assert "supprimés définitivement      6" in out and "pas encore dans une sauvegarde prouvée" in out
-    assert [os.path.basename(p) for p in _qfiles(env)] == ["IMG_A.xmp"]
-    # après une nouvelle sauvegarde prouvée, il part aussi
+    assert "supprimés définitivement      5" in out and "pas encore dans une sauvegarde prouvée" in out
+    # la photo attend ses réglages : supprimés ensemble ou gardés ensemble
+    assert sorted(os.path.splitext(os.path.basename(p))[0] for p in _qfiles(env)) == ["IMG_A", "IMG_A"]
+    # après une nouvelle sauvegarde prouvée, les deux partent
     monkeypatch.setenv("TRIPHOTOS_BOOT", "3000")
     B.main([env.bk, "--db", env.db])
     monkeypatch.setenv("TRIPHOTOS_BOOT", "4000")
     B.main(["--verifier", env.bk, "--db", env.db])
     out = mg(env, capsys, "purger", "--lot", "1")
-    assert "supprimés définitivement      1" in out and _qfiles(env) == []
+    assert "supprimés définitivement      2" in out and _qfiles(env) == []
 
 
 def test_P8_coupure_pendant_la_purge_rapprochee(env, capsys, monkeypatch):
