@@ -1375,6 +1375,8 @@ pas sur un autre ordinateur : les chemins de la base y seraient faux.
 | `sauvegarde d'une AUTRE base TriPhotos` | Ce dossier appartient à une autre base (autre PC) : choisis-en un autre |
 | `pas encore PROUVÉ` (sauvegarde) | Redémarre Windows (« Redémarrer ») ou utilise `--debrancher`, puis relance `--verifier` |
 | `démarrage rapide` / `numéro de démarrage … pas lisible` | « Arrêter » ne vide pas la mémoire : utilise « Redémarrer », ou `--verifier --debrancher` |
+| `AVEC RÉSERVE` (sauvegarde) | D'anciens fichiers gardés en plus sont abîmés ou ont disparu. Si tu n'as pas retiré ces photos toi-même, ne vide aucune source et lance `controle --complet` |
+| `COPIE de la sauvegarde` / `n'est pas là où cette base connaît la sauvegarde` | Deux dossiers portent le même marqueur, ou la sauvegarde a été déplacée : suis le message ; une sauvegarde déplacée est à prouver de nouveau |
 | `sauvegarde INCOMPLÈTE` | Des photos de la photothèque n'y sont pas encore : relance `sauvegarde <dossier>`, puis `--verifier` |
 | `sauvegarde ABÎMÉE` | Relance `sauvegarde <dossier>` (recopie, garde les copies abîmées dans `_versions`), puis `--verifier` ; si ça revient, le disque faiblit |
 | `Le disque de la sauvegarde a disparu pendant la vérification` | Câble ou alimentation : rebranche et relance ; rien n'a été noté « manquant » |

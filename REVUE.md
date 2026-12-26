@@ -171,9 +171,12 @@ l'autre nom a disparu ; `annuler` garde le seul exemplaire (source absente, chan
 active) ; une inscription ne recrée pas un registre disparu. Changement voulu : la purge garde la photo tant que
 son fichier de réglages n'est pas dans une sauvegarde prouvée (avant, la photo partait seule). Relecture de `appliquer`,
 `sauvegarde copier` et `verifier` : « PROUVÉE » compare maintenant la sauvegarde à la photothèque (INCOMPLÈTE sinon,
-« impossible de dire si tout y est » si elle est débranchée) ; une ancienne version abîmée reste signalée à chaque
-vérification ; un reste abîmé, sorti de la photothèque, ne bloque plus le verdict ; vérifier une copie du dossier de
-sauvegarde est refusé ; une source en lecture seule est copiée ; `appliquer` refuse de commencer une autre
+« impossible de dire si tout y est » si elle est débranchée ou sans marqueur) ; une ancienne version abîmée reste signalée à chaque
+vérification ; un reste abîmé ou disparu, sorti de la photothèque, donne « AVEC RÉSERVE » (jamais
+PROUVÉE) ; une copie du dossier de sauvegarde, même au même chemin sur un autre disque, est refusée tant que la vraie
+est branchée, et une sauvegarde déplacée perd ses preuves (la base note le numéro
+de série du disque et le chemin dessus : eux seuls font foi, jamais la lettre) ; une ligne `en_cours` porte l'empreinte dès que le fichier
+est à nous : sans elle, un fichier trouvé à sa place n'est jamais supprimé par `annuler` ; une source en lecture seule est copiée ; `appliquer` refuse de commencer une autre
 photothèque quand la vraie est débranchée (`--forcer`).
 
 ## 7. Limites connues (choix assumés)

@@ -883,9 +883,14 @@ def _oter_temporaire(p):
 
 
 def _autre_phototheque_garee(db, racine):
-    """Une copie réelle active vit sur un disque débranché : une autre photothèque ne se commence pas sans le dire."""
-    for i, rac, filtre in db.execute("SELECT id, racine, filtre FROM sessions WHERE annulee IS NULL ORDER BY id DESC"):
-        if V.is_parked(rac) and not is_trial_filter(filtre):
+    """LA photothèque de ce plan (même chemin) vit sur un disque débranché : on n'en commence pas une seconde. Une
+    copie faite sous un AUTRE chemin (essai complet sur une clé…) ne bloque pas."""
+    def fin(p):
+        return os.sep + os.path.normcase(p.split("]", 1)[1] if V.is_parked(p) else os.path.splitdrive(p)[1]).strip("\\/")
+    for i, rac, filtre, orig in db.execute(
+            "SELECT id, racine, filtre, racine_origine FROM sessions WHERE annulee IS NULL ORDER BY id DESC"):
+        if V.is_parked(rac) and not is_trial_filter(filtre) and (
+                (orig and _key(orig) == _key(racine)) or fin(racine).endswith(fin(rac))):
             return (f"ta photothèque (session {i}) est sur un disque débranché : {rac}. Rebranche-le. Pour en commencer "
                     f"exprès une AUTRE sous {racine}, ajoute --forcer")
     return None
@@ -972,8 +977,11 @@ def cmd_appliquer(args):
         except (OSError, TypeError) as e:
             print(f"⚠ Impossible de poser le marqueur de la photothèque ({type(e).__name__}).")
     # fichiers temporaires laissés par un arrêt brutal : connus grâce aux lignes « en_cours »
-    for (d,) in db.execute("SELECT dest FROM journal WHERE status='en_cours'").fetchall():
+    for i, d in db.execute("SELECT rowid, dest FROM journal WHERE status='en_cours'").fetchall():
         try:
+            if os.path.lexists(d + PART):              # pas encore placé : un fichier à cet endroit n'est pas le nôtre
+                db.execute("UPDATE journal SET sha256=NULL WHERE rowid=?", (i,))
+                db.commit()
             _oter_temporaire(d + PART)
         except OSError:
             pass
@@ -986,7 +994,12 @@ def cmd_appliquer(args):
     stats = Counter()
     try:
         for r, dest in todo:
-            tmp, status, msg, placed_sha, jid = None, "erreur", None, None, None
+            tmp, status, msg, placed_sha = None, "erreur", None, None
+            # ligne laissée par une coupure : elle est soldée, jamais doublée
+            coupe = db.execute("SELECT rowid, sha256 FROM journal WHERE session=? AND src=? AND dest=? AND "
+                               "status='en_cours'", (session, r["src"], dest)).fetchone()
+            jid = coupe[0] if coupe else None
+            entame = False
             try:
                 if not os.path.isfile(r["src"]):
                     raise RuntimeError("source introuvable (déplacée ou supprimée depuis le plan ?)")
@@ -1003,15 +1016,17 @@ def cmd_appliquer(args):
                         if placed_sha != want:
                             raise RuntimeError("destination déjà occupée par un AUTRE fichier : rien n'est écrasé")
                     status = "deja_present"
-                    # placé juste avant une coupure : sa ligne est soldée, pas doublée (sinon « annuler » l'oublierait)
-                    coupe = db.execute("SELECT rowid FROM journal WHERE session=? AND src=? AND dest=? AND "
-                                       "status='en_cours'", (session, r["src"], dest)).fetchone()
-                    if coupe:
-                        jid, status = coupe[0], "copie"
+                    if coupe and coupe[1] and coupe[1] == placed_sha:
+                        status = "copie"                       # placé par nous juste avant la coupure
                 else:
                     os.makedirs(os.path.dirname(dest), exist_ok=True)
-                    jid = db.execute("INSERT INTO journal VALUES (?,?,?,?,?,?,?,?,?)",
-                                     (session, r["src"], dest, None, r["size"], None, "en_cours", None, _now())).lastrowid
+                    entame = True
+                    if jid:
+                        db.execute("UPDATE journal SET sha256=NULL, size=? WHERE rowid=?", (r["size"], jid))
+                    else:
+                        jid = db.execute("INSERT INTO journal VALUES (?,?,?,?,?,?,?,?,?)",
+                                         (session, r["src"], dest, None, r["size"], None, "en_cours", None,
+                                          _now())).lastrowid
                     db.commit()                                # trace AVANT de créer quoi que ce soit
                     tmp = dest + PART
                     _oter_temporaire(tmp)                      # reste d'un essai manqué
@@ -1023,6 +1038,8 @@ def cmd_appliquer(args):
                     want = r["sha256"] or sha_file(r["src"])
                     if os.path.getsize(tmp) != r["size"] or placed_sha != want:
                         raise RuntimeError("copie différente de l'original (source modifiée pendant la copie, ou disque)")
+                    db.execute("UPDATE journal SET sha256=? WHERE rowid=?", (placed_sha, jid))
+                    db.commit()                                # dit, après une coupure, que ce fichier est le nôtre
                     _place(tmp, dest)                          # jamais d'écrasement
                     tmp = None
                     _copy_birthtime(r["src"], dest)
@@ -1034,6 +1051,8 @@ def cmd_appliquer(args):
                         _oter_temporaire(tmp)                  # NOTRE fichier temporaire uniquement
                     except OSError:
                         pass
+            if status == "erreur" and coupe and coupe[1] and not entame:
+                jid = None                 # le fichier placé avant la coupure reste noté : « annuler » doit le connaître
             mt = None
             if status in ("copie", "deja_present"):
                 try:
@@ -1212,8 +1231,9 @@ def annuler_session(db, session):
     for j in rows:
         d = j["dest"]
         try:
-            if j["status"] == "en_cours" and os.path.exists(d + PART):
-                os.remove(d + PART)                       # temporaire d'un arrêt brutal
+            pas_place = j["status"] == "en_cours" and os.path.lexists(d + PART)
+            if pas_place:
+                _oter_temporaire(d + PART)                # temporaire d'un arrêt brutal
             other = _owned_elsewhere(db, d, session)
             if other:
                 stats[f"conservé : utilisé par la session {other}"] += 1
@@ -1227,7 +1247,7 @@ def annuler_session(db, session):
                 continue                                 # la ligne reste « copie » : la session ne se clôt pas
             if not os.path.isfile(d):
                 stats["déjà absent"] += 1
-            elif j["sha256"] is None or os.path.getsize(d) != j["size"] or sha_file(d) != j["sha256"]:
+            elif pas_place or j["sha256"] is None or os.path.getsize(d) != j["size"] or sha_file(d) != j["sha256"]:
                 stats["modifié ou non vérifiable : CONSERVÉ"] += 1
             elif not _autre_exemplaire(db, j):
                 stats[SEUL_ANNULER] += 1

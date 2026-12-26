@@ -381,6 +381,78 @@ def test_H20_coupure_entre_placement_et_journal(tmp_path, monkeypatch):
     c.close()
 
 
+def test_H24_reprise_sans_la_source_garde_la_trace(tmp_path, monkeypatch):
+    src = tmp_path / "src/DCIM/IMG_A.jpg"
+    jpeg(src, DateTimeOriginal="2019:06:15 14:00:00")
+    db = scan(tmp_path, tmp_path / "src")
+    plan(tmp_path, db, rules(tmp_path, racine=str(tmp_path / "Phototheque")))
+
+    def coupure(*a):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m:
+        m.setattr(C, "_copy_birthtime", coupure)
+        with pytest.raises(SystemExit):
+            app(db)
+    os.rename(tmp_path / "src", tmp_path / "src_debranche")
+    try:
+        app(db)
+    except SystemExit:
+        pass
+    os.rename(tmp_path / "src_debranche", tmp_path / "src")
+    c = sqlite3.connect(db)
+    d, sha = c.execute("SELECT dest, sha256 FROM journal WHERE status='en_cours'").fetchone()
+    assert sha and os.path.exists(d)
+    c.close()
+    app(db)                                              # session 2 : elle compte sur ce fichier et en hérite
+    annuler_reel(["annuler", "--db", db, "--session", "1", "--oui"])
+    assert os.path.exists(d)
+    annuler_reel(["annuler", "--db", db, "--session", "2", "--oui"])
+    assert not os.path.exists(d) and os.path.exists(src)
+
+
+@pytest.mark.parametrize("a_la_main", [True, False])
+def test_H22_coupure_pendant_la_copie(tmp_path, monkeypatch, capsys, a_la_main):
+    """La ligne est soldée, pas doublée ; un fichier posé à la main entre-temps n'est jamais supprimé par annuler."""
+    src = tmp_path / "src/DCIM/IMG_A.jpg"
+    jpeg(src, DateTimeOriginal="2019:06:15 14:00:00")
+    db = scan(tmp_path, tmp_path / "src")
+    plan(tmp_path, db, rules(tmp_path, racine=str(tmp_path / "Phototheque")))
+    c = sqlite3.connect(db)
+    d = c.execute("SELECT dest FROM plan WHERE action='copier'").fetchone()[0]
+    c.close()
+
+    def coupure(*a, **k):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m:
+        m.setattr(C.shutil, "copy2", coupure)
+        with pytest.raises(SystemExit):
+            app(db)
+    if a_la_main:
+        shutil.copy2(src, d)
+    app(db)
+    c = sqlite3.connect(db)
+    assert [s for (s,) in c.execute("SELECT status FROM journal")] == ["deja_present" if a_la_main else "copie"]
+    c.close()
+    annuler_reel(["annuler", "--db", db, "--session", "1", "--oui"])
+    assert os.path.exists(d) == a_la_main and os.path.exists(src)
+
+
+@pytest.mark.parametrize("ancienne", [False, True])
+def test_H23_essai_complet_gare_ne_bloque_pas_la_vraie(tmp_path, ancienne):
+    jpeg(tmp_path / "src/DCIM/IMG_A.jpg", DateTimeOriginal="2019:06:15 14:00:00")
+    db = scan(tmp_path, tmp_path / "src")
+    plan(tmp_path, db, rules(tmp_path, racine=str(tmp_path / "Phototheque")))
+    app(db, "--racine", str(tmp_path / "essai"))
+    c = sqlite3.connect(db)
+    c.execute("UPDATE sessions SET racine='[disque débranché KKK1]\\essai'")
+    if ancienne:                                         # session d'avant la colonne
+        c.execute("UPDATE sessions SET racine_origine=NULL")
+    c.commit()
+    c.close()
+    app(db)
+    assert os.path.isdir(tmp_path / "Phototheque")
+
+
 def test_H21_pas_de_seconde_phototheque_quand_le_disque_est_debranche(tmp_path):
     lib = tmp_path / "Phototheque"
     jpeg(tmp_path / "src/DCIM/IMG_A.jpg", DateTimeOriginal="2019:06:15 14:00:00")

@@ -6,6 +6,7 @@ import sys
 import json
 import shutil
 import sqlite3
+import time
 import argparse
 
 import pytest
@@ -898,7 +899,7 @@ def test_R3_ancienne_version_abimee_signalee_a_chaque_fois(env, capsys, monkeypa
     for boot in ("2001", "2002", "2003"):
         monkeypatch.setenv("TRIPHOTOS_BOOT", boot)
         out = sv(env, capsys, "--verifier", env.bk)
-        assert "anciens fichiers ABÎMÉS" in out and "Sauf les anciens fichiers" in _verdict(out)
+        assert "anciens fichiers ABÎMÉS" in out and "AVEC RÉSERVE" in _verdict(out)
         sv(env, capsys, env.bk)
 
 
@@ -909,7 +910,7 @@ def test_R4_reste_abime_hors_phototheque_a_une_issue(env, capsys, monkeypatch):
     _abimer(os.path.join(env.bk, "Phototheque", os.path.relpath(p, env.lib)))
     monkeypatch.setenv("TRIPHOTOS_BOOT", "2001")
     out = sv(env, capsys, "--verifier", env.bk)
-    assert "anciens fichiers ABÎMÉS" in out and "PROUVÉE" in _verdict(out)
+    assert "anciens fichiers ABÎMÉS" in out and "AVEC RÉSERVE" in _verdict(out)
     autre = os.path.join(env.bk, "Phototheque", os.path.relpath(_premiere_photo(env), env.lib))
     _abimer(autre)                                                # encore dans la photothèque : vraie alerte
     assert "ABÎMÉE." in _verdict(sv(env, capsys, "--verifier", env.bk))
@@ -924,3 +925,180 @@ def test_R5_verifier_une_copie_du_dossier_de_sauvegarde(env, capsys, monkeypatch
     with pytest.raises(SystemExit) as e:
         B.main(["--verifier", double, "--db", env.db])
     assert "COPIE de la sauvegarde" in str(e.value)
+
+
+def _renommer(a, b):
+    """os.rename, en laissant quelques secondes à l'antivirus qui tient encore un fichier tout juste copié."""
+    for i in range(20):
+        try:
+            return os.rename(a, b)
+        except PermissionError:
+            if i == 19:
+                raise
+            time.sleep(0.25)
+
+
+def _disques(env, monkeypatch, **autres):
+    """D2 = disque S2 (la sauvegarde) ; autres : nom de dossier -> numéro de série."""
+    vols = {str(env.tmp / "D2"): {"serial": "S2", "label": "sauv"}}
+    phys = {str(env.tmp): "d1", str(env.tmp / "D2"): "d2"}
+    for nom, serie in autres.items():
+        (env.tmp / nom).mkdir(exist_ok=True)
+        vols[str(env.tmp / nom)] = {"serial": serie, "label": nom}
+        phys[str(env.tmp / nom)] = nom
+    monkeypatch.setenv("TRIPHOTOS_VOLUMES", json.dumps(vols))
+    monkeypatch.setenv("TRIPHOTOS_DISQUES", json.dumps(phys))
+
+
+def _verif_complete(env):
+    c = sqlite3.connect(env.db)
+    r = c.execute("SELECT verif_complete FROM sauvegardes").fetchone()[0]
+    c.close()
+    return r
+
+
+def test_R6_photo_disparue_des_deux_cotes(env, capsys, monkeypatch):
+    sv(env, capsys, env.bk)
+    p = _premiere_photo(env)
+    os.remove(p)
+    os.remove(os.path.join(env.bk, "Phototheque", os.path.relpath(p, env.lib)))
+    reboot(monkeypatch, "2001")
+    out = sv(env, capsys, "--verifier", env.bk)
+    assert "MANQUANTS DES DEUX CÔTÉS" in out and "AVEC RÉSERVE" in _verdict(out) and "PROUVÉE" not in out
+    assert not _verif_complete(env)
+
+
+def test_R7_phototheque_videe_et_recreee(env, capsys, monkeypatch):
+    sv(env, capsys, env.bk)
+    p = _premiere_photo(env)
+    _abimer(os.path.join(env.bk, "Phototheque", os.path.relpath(p, env.lib)))
+    shutil.rmtree(env.lib)
+    os.makedirs(env.lib)
+    reboot(monkeypatch, "2001")
+    assert "ABÎMÉE" in _verdict(sv(env, capsys, "--verifier", env.bk))
+    assert not _verif_complete(env)
+
+
+def test_R8_photo_sortie_de_la_phototheque_annoncee(env, capsys, monkeypatch):
+    sv(env, capsys, env.bk)
+    os.remove(_premiere_photo(env))
+    reboot(monkeypatch, "2001")
+    out = sv(env, capsys, "--verifier", env.bk)
+    assert "plus dans la photothèque             1" in out and "PROUVÉE" in _verdict(out) and _verif_complete(env)
+
+
+@pytest.mark.parametrize("vraie_branchee", [True, False])
+def test_R9_clone_au_meme_chemin_sur_un_autre_disque(env, capsys, monkeypatch, vraie_branchee):
+    _disques(env, monkeypatch, D3="S3")
+    sv(env, capsys, env.bk)
+    clone = str(env.tmp / "D3" / "Sauvegarde")
+    shutil.copytree(env.bk, clone)
+    reboot(monkeypatch, "2001")
+    if not vraie_branchee:
+        _renommer(env.tmp / "D2", env.tmp / "D2_debranche")
+        monkeypatch.setenv("TRIPHOTOS_VOLUMES", json.dumps({str(env.tmp / "D3"): {"serial": "S3", "label": "x"}}))
+    with pytest.raises(SystemExit) as e:
+        B.main(["--verifier", clone, "--db", env.db])
+    assert ("COPIE de la sauvegarde" if vraie_branchee else "n'est pas là où") in str(e.value)
+    assert not any(r[2] for r in rows(env).values())             # aucune preuve donnée à la vraie
+    if vraie_branchee:
+        with pytest.raises(SystemExit) as e:
+            B.main([clone, "--db", env.db])
+        assert "COPIE de la sauvegarde" in str(e.value)
+        assert "PROUVÉE" in _verdict(sv(env, capsys, "--verifier", env.bk))   # la vraie, clone branché
+
+
+def test_R10_sauvegarde_deplacee_perd_ses_preuves(env, capsys, monkeypatch):
+    _disques(env, monkeypatch, D3="S3")
+    sv(env, capsys, env.bk)
+    reboot(monkeypatch, "2001")
+    assert "PROUVÉE" in _verdict(sv(env, capsys, "--verifier", env.bk))
+    neuf = str(env.tmp / "D3" / "Ailleurs")
+    shutil.move(env.bk, neuf)
+    assert "à prouver de nouveau" in sv(env, capsys, neuf)
+    assert not any(r[2] for r in rows(env).values()) and not _verif_complete(env)
+    reboot(monkeypatch, "2002")
+    assert "PROUVÉE" in _verdict(sv(env, capsys, "--verifier", neuf)) and _verif_complete(env)
+
+
+def test_R11_lettre_qui_change_reste_la_meme_sauvegarde(env, capsys, monkeypatch):
+    _disques(env, monkeypatch)
+    sv(env, capsys, env.bk)
+    _renommer(env.tmp / "D2", env.tmp / "D7")
+    monkeypatch.setenv("TRIPHOTOS_VOLUMES", json.dumps({str(env.tmp / "D7"): {"serial": "S2", "label": "sauv"}}))
+    monkeypatch.setenv("TRIPHOTOS_DISQUES", json.dumps({str(env.tmp): "d1", str(env.tmp / "D7"): "d2"}))
+    reboot(monkeypatch, "2001")
+    bk = str(env.tmp / "D7" / "Sauvegarde")
+    assert "PROUVÉE" in _verdict(sv(env, capsys, "--verifier", bk))
+    assert "à prouver de nouveau" not in sv(env, capsys, bk)
+
+
+def _autre_disque_meme_lettre(env, monkeypatch, serie):
+    """D2 débranché ; un disque portant une copie du dossier prend sa lettre."""
+    shutil.copytree(env.bk, str(env.tmp / "clone"))
+    _renommer(env.tmp / "D2", env.tmp / "D2_debranche")
+    (env.tmp / "D2").mkdir()
+    shutil.move(str(env.tmp / "clone"), env.bk)
+    monkeypatch.setenv("TRIPHOTOS_VOLUMES", json.dumps({str(env.tmp / "D2"): {"serial": serie, "label": "x"} if serie else {}}))
+
+
+@pytest.mark.parametrize("base_ancienne", [False, True])
+@pytest.mark.parametrize("serie", ["S3", None])
+def test_R12_autre_disque_a_la_meme_lettre(env, capsys, monkeypatch, serie, base_ancienne):
+    _disques(env, monkeypatch)
+    sv(env, capsys, env.bk)
+    reboot(monkeypatch, "2001")
+    assert "PROUVÉE" in _verdict(sv(env, capsys, "--verifier", env.bk))
+    if base_ancienne:
+        c = sqlite3.connect(env.db)
+        c.execute("UPDATE sauvegardes SET serie=NULL, chemin_disque=NULL")
+        c.commit()
+        c.close()
+        if serie is None:
+            pytest.skip("aucun numéro de série nulle part : le chemin fait foi")
+    _autre_disque_meme_lettre(env, monkeypatch, serie)
+    with pytest.raises(SystemExit) as e:
+        B.main(["--verifier", env.bk, "--db", env.db])
+    assert "n'est pas là où" in str(e.value)
+    assert "à prouver de nouveau" in sv(env, capsys, env.bk)
+    assert not any(r[2] for r in rows(env).values()) and not _verif_complete(env)
+    reboot(monkeypatch, "2002")
+    assert "PROUVÉE" in _verdict(sv(env, capsys, "--verifier", env.bk))          # il y a une issue
+
+
+def test_R13_la_vraie_revient_apres_un_clone(env, capsys, monkeypatch):
+    _disques(env, monkeypatch)
+    sv(env, capsys, env.bk)
+    _autre_disque_meme_lettre(env, monkeypatch, "S3")
+    sv(env, capsys, env.bk)
+    reboot(monkeypatch, "2001")
+    assert "PROUVÉE" in _verdict(sv(env, capsys, "--verifier", env.bk))
+    _renommer(env.tmp / "D2", env.tmp / "D3_debranche")
+    _renommer(env.tmp / "D2_debranche", env.tmp / "D2")
+    _disques(env, monkeypatch)
+    assert "à prouver de nouveau" in sv(env, capsys, env.bk)
+    assert not any(r[2] for r in rows(env).values()) and not _verif_complete(env)
+
+
+@pytest.mark.parametrize("cas", ["manquant", "illisible"])
+def test_R14_ancienne_version_illisible(env, capsys, monkeypatch, cas):
+    sv(env, capsys, env.bk)
+    p = _premiere_photo(env)
+    with open(p, "ab") as f:
+        f.write(b"x" * 10)
+    sv(env, capsys, env.bk)
+    v = next(os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(env.bk, B.VERSIONS)) for f in fs)
+    if cas == "manquant":
+        os.remove(v)
+    else:
+        vrai = B.sha_file
+
+        def faux(q, *a, **k):
+            if os.path.normcase(q) == os.path.normcase(v):
+                raise PermissionError(13, "erreur de lecture")
+            return vrai(q, *a, **k)
+        monkeypatch.setattr(B, "sha_file", faux)
+    reboot(monkeypatch, "2001")
+    out = _verdict(sv(env, capsys, "--verifier", env.bk))
+    assert ("PROUVÉE" if cas == "manquant" else "AVEC RÉSERVE") in out
+    assert bool(_verif_complete(env)) == (cas == "manquant")
