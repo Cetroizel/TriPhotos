@@ -747,10 +747,22 @@ def fichiers_base(db_path):
     return frozenset(db_abs + s for s in ("", "-wal", "-shm", "-journal", ".lock"))
 
 
-def fichiers_parcourus(dirpath, filenames, db_files=frozenset()):
-    """Fichiers d'un dossier que le scan examine (mêmes règles pour le comptage et le parcours)."""
-    return [fn for fn in filenames
-            if fn.lower() not in SKIP_FILES and os.path.normcase(os.path.join(dirpath, fn)) not in db_files]
+TEMPORAIRE = ".part~"          # nom provisoire d'une copie en cours (classer.PART, gardés égaux par un test)
+
+
+def fichiers_parcourus(dirpath, filenames, db_files=frozenset(), temporaires=None):
+    """Fichiers d'un dossier que le scan examine (mêmes règles pour le comptage et le parcours).
+    Les copies inachevées (« ….part~ ») d'une PHOTOTHÈQUE ne sont pas des photos : inventoriées, elles prenaient
+    la place de l'original dans le plan (contrôle COMPLET avec une photo nommée « .jpg.part~ »). Ailleurs, un
+    fichier de ce nom n'est pas le nôtre : il est examiné comme les autres. temporaires : liste où les noter."""
+    out = [fn for fn in filenames
+           if fn.lower() not in SKIP_FILES and os.path.normcase(os.path.join(dirpath, fn)) not in db_files]
+    restes = [fn for fn in out if fn.lower().endswith(TEMPORAIRE)]
+    if restes and (S.protected_ancestor(os.path.join(dirpath, restes[0])) or ("", ""))[1] == "phototheque":
+        out = [fn for fn in out if fn not in restes]
+        if temporaires is not None:
+            temporaires += [os.path.join(dirpath, fn) for fn in restes]
+    return out
 
 
 def prune(dirpath, dirnames, seen_dirs, excludes, log=None, sautes=None):
@@ -874,7 +886,7 @@ def noter_alias(db, run, dirpath, alias):
                   f"vus par un autre chemin, ex. {alias[0][0]} = {alias[0][1]}")
 
 
-def walk(db, run, roots, db_path, total=None, excludes=frozenset(), sautes=None):
+def walk(db, run, roots, db_path, total=None, excludes=frozenset(), sautes=None, temporaires=None):
     n_new = n_same = n_alias = n_media = 0
     db_files = fichiers_base(db_path)
     seen_dirs = set()
@@ -889,7 +901,7 @@ def walk(db, run, roots, db_path, total=None, excludes=frozenset(), sautes=None)
                          log=lambda p, m: log_error(db, run, p, "walk", m), sautes=sautes):
                 continue
             alias_dossier = []                         # (chemin, chemin déjà vu) : une ligne par dossier
-            for fn in fichiers_parcourus(dirpath, filenames, db_files):
+            for fn in fichiers_parcourus(dirpath, filenames, db_files, temporaires):
                 p = os.path.join(dirpath, fn)
                 pr.update(1, extra=f"médias : {n_media}  {_short(dirpath)}")
                 if pr.n % 2000 == 0:
@@ -1175,8 +1187,12 @@ def cmd_scan(args):
     try:
         etape, t = "parcours", time.time()
         print("1/3 Parcours des dossiers")
-        sautes = []
-        walk(db, run, roots, args.db, total, excludes, sautes)
+        sautes, temporaires = [], []
+        walk(db, run, roots, args.db, total, excludes, sautes, temporaires)
+        if temporaires:
+            print(f"  ⓘ {len(temporaires)} copie(s) inachevée(s) (« …{TEMPORAIRE} ») dans la photothèque, non inventoriée(s) : "
+                  "refais le plan puis la copie : l'original, s'il est inventorié, est recopié sous son vrai nom. "
+                  "N'efface pas ces fichiers toi-même (LISEZMOI, section 5, « Cas particuliers »).")
         dedans = medias_dans_sautes(sautes)
         if dedans:
             print("  ⓘ Dossiers sautés d'office qui contiennent des photos ou vidéos (d'après l'extension) : "

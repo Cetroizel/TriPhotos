@@ -178,6 +178,10 @@ est branchée, et une sauvegarde déplacée perd ses preuves (la base note le nu
 de série du disque et le chemin dessus : eux seuls font foi, jamais la lettre) ; une ligne `en_cours` porte l'empreinte dès que le fichier
 est à nous : sans elle, un fichier trouvé à sa place n'est jamais supprimé par `annuler` ; une source en lecture seule est copiée ; `appliquer` refuse de commencer une autre
 photothèque quand la vraie est débranchée (`--forcer`).
+Constat de fin décembre 2026, après la vraie copie (tests P1 à P7 de `test_partiels.py`) : le scan prenait les copies
+inachevées `.part~` de la photothèque pour des photos « déjà en place ». Un original en lecture seule, dont la copie
+échouait, devenait alors le doublon de son propre reste et n'était jamais recopié, alors que le contrôle disait
+COMPLET. Elles sont ignorées dans une photothèque marquée, et annoncées ; ailleurs, elles restent examinées.
 
 ## 7. Limites connues (choix assumés)
 

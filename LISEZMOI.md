@@ -339,7 +339,15 @@ Ne le partage pas tel quel (tes dossiers et ton nom de compte y figurent).
     ouvertes, exports d'applications : il peut y avoir de vraies photos), ainsi qu'un dossier
     `pytest-of-…` rangé ailleurs ;
   - les **fichiers système** `pagefile.sys`, `hiberfil.sys`, `swapfile.sys`, `DumpStack.log(.tmp)`, et
-    le dossier `$SysReset` : toujours verrouillés, ils revenaient en « illisible » à chaque scan.
+    le dossier `$SysReset` : toujours verrouillés, ils revenaient en « illisible » à chaque scan ;
+  - les **copies inachevées de la photothèque** (`….part~`, laissées par une copie interrompue ou en
+    erreur) : ce ne sont pas des photos. Inventoriées, elles prenaient la place de l'original dans le plan,
+    et le contrôle pouvait dire COMPLET avec une photo nommée `….jpg.part~`. Le scan les annonce par une
+    ligne « ⓘ N copie(s) inachevée(s) » (un nombre, sans nom), tant qu'il y en a. Refais le plan puis la
+    copie : l'original est recopié sous son vrai nom et le reste de cette copie est nettoyé. S'il en
+    subsiste ensuite, vérifie que l'original existe toujours avant d'en effacer un : ce serait sinon
+    peut-être le seul exemplaire. **Hors** d'une photothèque de l'outil, un fichier `.part~` est examiné
+    comme les autres.
 
   Un dossier donné **lui-même** comme racine du scan est toujours parcouru. Si ces dossiers avaient
   été inventoriés par un scan plus ancien, leurs médias sortent du plan : le scan l'annonce par une
